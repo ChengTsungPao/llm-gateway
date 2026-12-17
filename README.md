@@ -111,6 +111,12 @@ To re-measure, with the gateway running (all profiles if no id is given; `--writ
 uv run python scripts/measure.py --write config.json qwen4-35b-a3b-iq4xs-32k-strata
 ```
 
+Below the measured bars, **Real use** shows the speed of the replies the gateway actually served: the mean
+± one standard deviation, and under it a histogram, the speed over time, median, p10/p90 and prompt reading
+speed. Every reply's engine timings are kept in `jobs.db` for 90 days (`GET /api/speed?days=7`); only
+replies of 50 tokens or more count, since a short reply's speed is mostly start-up. The menu next to the
+Models heading picks 1, 7 or 30 days, or everything.
+
 Model IDs read `<model>-<quant>-<context>-<engine>`, e.g. `qwen4-35b-a3b-iq3xxs-32k-strata` is Qwen4
 35B-A3B with UD-IQ3_XXS weights and a 32K context, served by Strata.
 

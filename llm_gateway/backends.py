@@ -168,6 +168,15 @@ def _openai_tool_calls(calls: list[dict] | None) -> list[dict] | None:
     ]
 
 
+def _ollama_timings(d: dict) -> dict:
+    """Ollama's final message as llama.cpp-style timings (durations are in nanoseconds)."""
+    n_gen, gen_s = d.get("eval_count", 0), d.get("eval_duration", 0) / 1e9
+    n_prompt, prompt_s = d.get("prompt_eval_count", 0), d.get("prompt_eval_duration", 0) / 1e9
+    return {"predicted_n": n_gen, "predicted_per_second": n_gen / gen_s if gen_s else None,
+            "prompt_n": n_prompt, "prompt_ms": prompt_s * 1000 if prompt_s else None,
+            "prompt_per_second": n_prompt / prompt_s if prompt_s else None}
+
+
 class OllamaBackend(Backend):
     @property
     def url(self) -> str:
@@ -223,7 +232,6 @@ class OllamaBackend(Backend):
         if tool_calls:
             out_msg["tool_calls"] = tool_calls
         n_gen = d.get("eval_count", 0)
-        gen_s = d.get("eval_duration", 0) / 1e9
         return {
             "id": f"chatcmpl-{uuid.uuid4().hex[:16]}", "object": "chat.completion", "created": int(time.time()),
             "model": self.profile.id,
@@ -231,7 +239,7 @@ class OllamaBackend(Backend):
                          "finish_reason": "tool_calls" if tool_calls else ("length" if d.get("done_reason") == "length" else "stop")}],
             "usage": {"prompt_tokens": d.get("prompt_eval_count", 0), "completion_tokens": n_gen,
                       "total_tokens": d.get("prompt_eval_count", 0) + n_gen},
-            "timings": {"predicted_n": n_gen, "predicted_per_second": n_gen / gen_s if gen_s else None},
+            "timings": _ollama_timings(d),
         }
 
     async def chat_stream(self, body: dict) -> AsyncIterator[bytes]:
@@ -278,12 +286,11 @@ class OllamaBackend(Backend):
                     yield chunk(delta)
                 if d.get("done"):
                     n_gen = d.get("eval_count", 0)
-                    gen_s = d.get("eval_duration", 0) / 1e9
                     finish = "tool_calls" if n_calls else "length" if d.get("done_reason") == "length" else "stop"
                     yield chunk({}, finish, {
                         "usage": {"prompt_tokens": d.get("prompt_eval_count", 0), "completion_tokens": n_gen,
                                   "total_tokens": d.get("prompt_eval_count", 0) + n_gen},
-                        "timings": {"predicted_n": n_gen, "predicted_per_second": n_gen / gen_s if gen_s else None},
+                        "timings": _ollama_timings(d),
                     })
         yield _sse("[DONE]")
 
