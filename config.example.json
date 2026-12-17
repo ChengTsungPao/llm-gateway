@@ -86,6 +86,56 @@
         "11"
       ],
       "notes": "11 layers of experts on CPU, the rest on the GPU."
+    },
+    {
+      "id": "qwen4-35b-a3b-compact",
+      "name": "Qwen4 35B-A3B Compact (Strata) · 32K",
+      "backend": "external",
+      "engine": "strata",
+      "url": "${STRATA_URL:-http://host.docker.internal:8080}",
+      "model": "qwen4-35b-a3b",
+      "context": 32768,
+      "max_context": 262144,
+      "type": "moe",
+      "size_gb": 15.3,
+      "quant": "Strata Compact v3",
+      "params_b": 35,
+      "placement": "gpu+cpu",
+      "notes": "Strata's own 2-4 bit pack of Qwen/Qwen4-35B-A3B; hot experts on the GPU, the rest on the CPU. Start it on the host first: scripts/engines.ps1 start qwen4-35b-a3b-compact."
+    },
+    {
+      "id": "qwen4-35b-a3b-iq3xxs-strata",
+      "name": "Qwen4 35B-A3B UD-IQ3_XXS · 16K (Strata)",
+      "engine": "strata",
+      "url": "${STRATA_URL:-http://host.docker.internal:8080}",
+      "group": "Qwen4 35B-A3B UD-IQ3_XXS · 16K",
+      "backend": "external",
+      "model": "qwen4-35b-a3b",
+      "context": 16384,
+      "max_context": 262144,
+      "type": "moe",
+      "size_gb": 28.7,
+      "quant": "UD-IQ3_XXS (Unsloth)",
+      "params_b": 35,
+      "placement": "gpu+cpu",
+      "notes": "The same GGUF and settings as the llama.cpp profile (16K, 1 request, no MTP, no vision), on Strata. Start it on the host first: scripts/engines.ps1 start qwen4-35b-a3b-iq3xxs-strata."
+    },
+    {
+      "id": "qwen4-35b-a3b-iq3xxs-llamacpp",
+      "name": "Qwen4 35B-A3B UD-IQ3_XXS · 16K (llama.cpp)",
+      "engine": "llamacpp",
+      "url": "${QWEN4_LLAMA_URL:-http://host.docker.internal:8793}",
+      "group": "Qwen4 35B-A3B UD-IQ3_XXS · 16K",
+      "backend": "external",
+      "model": "qwen4-35b-a3b",
+      "context": 16384,
+      "max_context": 262144,
+      "type": "moe",
+      "size_gb": 28.7,
+      "quant": "UD-IQ3_XXS (Unsloth)",
+      "params_b": 35,
+      "placement": "gpu+cpu",
+      "notes": "The same GGUF and settings as the Strata profile, on a llama-server new enough for Qwen4 (Ollama's bundled one works). Start it on the host first: scripts/engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp."
     }
   ]
 }

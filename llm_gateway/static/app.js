@@ -112,11 +112,11 @@ function renderStatus() {
   dot.className = "dot " + (status.status === "ready" ? "ready" : status.status === "loading" ? "loading" : status.status === "error" ? "error" : "");
   if (status.status === "loading" && loadingP) {
     $("#activeName").textContent = "Loading: " + loadingP.name;
-    $("#activeMeta").textContent = loadingP.backend + " · context " + fmtCtx(loadingP.context);
+    $("#activeMeta").textContent = (loadingP.engine || loadingP.backend) + " · context " + fmtCtx(loadingP.context);
   } else if (p) {
     $("#activeName").textContent = p.name;
     const sp = p.speed_zh_tps || p.speed_tps;
-    $("#activeMeta").textContent = `${p.backend} · context ${fmtCtx(p.context)}${sp ? " · ~" + sp + " tok/s" : ""}`;
+    $("#activeMeta").textContent = `${p.engine || p.backend} · context ${fmtCtx(p.context)}${sp ? " · ~" + sp + " tok/s" : ""}`;
   } else {
     $("#activeName").textContent = status.status === "error" ? "Load failed" : "No model loaded";
     $("#activeMeta").textContent = "";
@@ -324,7 +324,7 @@ function renderModels() {
     ].filter(([, v]) => v);
     return `<article class="model${active ? " active" : ""}">
       <div class="name">${esc(p.name)} <span class="id">${esc(p.id)}</span>
-        <span class="tag">${esc(p.backend)}</span>${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
+        <span class="tag">${esc(p.engine || p.backend)}</span>${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
         ${p.placement ? `<span class="tag ${p.placement === "gpu" ? "on-gpu" : "on-cpu"}" title="${p.placement === "gpu" ? "The whole model is on the GPU" : "Too big for the GPU: part of it runs on the CPU / system RAM"}">${p.placement === "gpu" ? "GPU" : "GPU+CPU"}</span>` : ""}
         ${active ? '<span class="tag on">Loaded</span>' : ""}</div>
       <div class="facts"><span>context <b>${fmtCtx(p.context)}</b>${p.max_context ? ` / max ${fmtCtx(p.max_context)}` : ""}</span>
@@ -355,7 +355,7 @@ $("#modelList").addEventListener("click", async (e) => {
 function saveConvs() { store.set("convs", convs); store.set("current", currentId); }
 function current() { return convs.find((c) => c.id === currentId); }
 function newConv() {
-  const c = { id: Date.now().toString(36), title: "New chat", model: $("#chatModel").value || status.active, messages: [] };
+  const c = { id: Date.now().toString(36), title: "New chat", model: chatProfileId() || status.active, messages: [] };
   convs.unshift(c); currentId = c.id; saveConvs(); renderConvs(); renderMessages();
 }
 function renderConvs() {
@@ -400,7 +400,7 @@ $("#convList").addEventListener("click", (e) => {
     if (c) inlineRename(e.target.closest("li"), c.title, (name) => { c.title = name; saveConvs(); renderConvs(); });
     return;
   }
-  if (open) { currentId = open; const c = current(); if (c?.model && prof(c.model)) $("#chatModel").value = c.model; saveConvs(); renderConvs(); renderMessages(); renderChatHead(); setConvsOpen(false); }
+  if (open) { currentId = open; const c = current(); if (c?.model && prof(c.model)) selectChatProfile(c.model); saveConvs(); renderConvs(); renderMessages(); renderChatHead(); setConvsOpen(false); }
   if (del) { convs = convs.filter((c) => c.id !== del); if (currentId === del) currentId = convs[0]?.id || null; saveConvs(); renderConvs(); renderMessages(); }
 });
 function setConvsOpen(open) {
@@ -413,15 +413,47 @@ $("#closeConvs").addEventListener("click", () => setConvsOpen(false));
 $("#scrim").addEventListener("click", () => setConvsOpen(false));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#convs").classList.contains("open")) setConvsOpen(false); });
 
+// Profiles with the same "group" are one model (same file and settings) on different engines: the model
+// menu lists the group once, and the engine menu next to it picks the profile.
+const groupOf = (p) => p.group || p.id;
+const groupMembers = (p) => byName(profiles.filter((q) => groupOf(q) === groupOf(p)));
+function chatProfileId() {
+  const p = prof($("#chatModel").value);
+  return p && groupMembers(p).length > 1 ? $("#chatEngine").value : $("#chatModel").value;
+}
+function fillEngines(id) {
+  const p = prof($("#chatModel").value);
+  const members = p ? groupMembers(p) : [];
+  const sel = $("#chatEngine");
+  $("#chatEngineWrap").hidden = members.length < 2;
+  if (members.length < 2) return;
+  const key = members.map((m) => m.id).join(",");
+  if (sel.dataset.key !== key) {
+    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-hint="${esc([m.quant,
+      m.speed_zh_tps ? `~${m.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))}">${esc(m.engine || m.backend)}</option>`).join("");
+    sel.dataset.key = key;
+  }
+  sel.value = members.some((m) => m.id === id) ? id : members[0].id;
+}
+function selectChatProfile(id) {   // show a profile in the model and engine menus
+  const p = prof(id);
+  if (!p) return;
+  $("#chatModel").value = groupMembers(p)[0].id;
+  fillEngines(id);
+}
 function renderChatHead() {
   const sel = $("#chatModel");
   if (!sel.options.length && profiles.length) {
-    sel.innerHTML = byName(profiles).map((p) => modelOption(p.id, p.name, p.context,
-      [p.backend, p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))).join("");
+    sel.innerHTML = byName(profiles).filter((p) => groupMembers(p)[0].id === p.id).map((p) => {
+      const members = groupMembers(p);
+      const hint = members.length > 1 ? members.map((m) => m.engine || m.backend).join(" / ")
+        : [p.engine || p.backend, p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
+      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint);
+    }).join("");
     const saved = store.get("model", null);
-    sel.value = (saved && prof(saved)) ? saved : (status.active || profiles[0].id);
+    selectChatProfile((saved && prof(saved)) ? saved : (status.active || profiles[0].id));
   }
-  const p = prof(sel.value);
+  const p = prof(chatProfileId());
   if (!p) return;
   const note = p.id === status.active ? "loaded" : "switches on send";
   const used = estimateTokens(current()?.messages || []);
@@ -445,7 +477,9 @@ function estimateTokens(messages) {
 }
 $("#thinkToggle").checked = store.get("think", false);
 $("#thinkToggle").addEventListener("change", () => store.set("think", $("#thinkToggle").checked));
-$("#chatModel").addEventListener("change", () => { store.set("model", $("#chatModel").value); const c = current(); if (c) { c.model = $("#chatModel").value; saveConvs(); } renderChatHead(); });
+function chatModelChanged() { const id = chatProfileId(); store.set("model", id); const c = current(); if (c) { c.model = id; saveConvs(); } renderChatHead(); }
+$("#chatModel").addEventListener("change", () => { fillEngines(store.get("model", null)); chatModelChanged(); });
+$("#chatEngine").addEventListener("change", chatModelChanged);
 
 function msgEl(m) {
   const div = document.createElement("div");
@@ -473,7 +507,7 @@ function renderMessages() {
 async function send(text) {
   let c = current();
   if (!c) { newConv(); c = current(); }
-  const model = $("#chatModel").value;
+  const model = chatProfileId();
   c.model = model;
   if (!c.messages.length) c.title = text.slice(0, 40);
   c.messages.push({ role: "user", content: text });
@@ -642,6 +676,7 @@ async function init() {
   renderChatHead(); renderStatus(); renderConvs(); renderMessages(); renderApi();
 }
 enhanceSelect($("#chatModel"), "Model");
+enhanceSelect($("#chatEngine"), "Engine");
 enhanceSelect($("#apiModel"), "Model");
 $("#apiModel").addEventListener("change", () => { store.set("apiModel", $("#apiModel").value); renderApi(); });
 showView(store.get("view", "chat"));
