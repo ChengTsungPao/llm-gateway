@@ -15,6 +15,9 @@ async function agApi(path, opts = {}) {
 }
 const agBox = () => $("#agMessages");
 const agPods = () => ag.info?.sandbox === "k8s";     // every agent in its own Kubernetes pod and folder
+const agMenus = { model: $("#agModel"), engine: $("#agEngine"), wrap: $("#agEngineWrap") };
+const agModelId = () => pickedProfileId(agMenus);
+const agSelectModel = (id) => selectProfile(agMenus, id);
 function agAdd(el) {
   // new output goes above the "working" indicator, which stays last while a turn runs
   if (ag.working?.isConnected) agBox().insertBefore(el, ag.working); else agBox().appendChild(el);
@@ -44,13 +47,11 @@ async function agInit() {
     $("#agComposer").hidden = true; $("#agWorkspaceRow").hidden = true; $(".agent-head").hidden = true;
     return;
   }
-  // every model can run the agent; the ones marked "tools": true passed the agent evaluation and come first
-  const agModels = [...ag.info.models.filter((m) => m.tools), ...byRank(ag.info.models.filter((m) => !m.tools))];
-  $("#agModel").innerHTML = agModels.map((m) => modelOption(m.id, m.name, m.context, m.tools ? "recommended for agent work" : "")).join("")
-    || `<option value="">No models</option>`;
-  const firstAgModel = agModels[0]?.id || "";
-  $("#agModel").value = store.get("agModel", firstAgModel);
-  if (!$("#agModel").value && firstAgModel) $("#agModel").value = firstAgModel;
+  // the same model and engine menus as Chat; "tools": true models passed the agent evaluation
+  if (!profiles.length) profiles = (await api("/api/profiles")).profiles;
+  fillModelMenu(agMenus, (p) => p.tools ? "recommended for agent work" : "");
+  const saved = store.get("agModel", null);
+  agSelectModel(prof(saved) ? saved : (profiles.find((p) => p.tools) || profiles[0])?.id);
   // closed menu shows "default"; the open menu explains each mode
   $("#agMode").innerHTML = ag.info.modes.map((m) => `<option value="${m}" data-short="${m}">${AG_MODES[m] || m}</option>`).join("");
   $("#agMode").value = store.get("agMode", ag.info.default_mode);
@@ -72,6 +73,7 @@ async function agInit() {
   else agNewTask();
 }
 enhanceSelect($("#agModel"), "Model");
+enhanceSelect($("#agEngine"), "Engine");
 enhanceSelect($("#agMode"), "Permission mode");
 
 // ── task list (drawer, like the chat list) ────────────────────────────────
@@ -155,7 +157,7 @@ async function agOpen(id) {
   ag.cur = await agApi(`/api/agent/sessions/${encodeURIComponent(id)}`);
   store.set("agSession", id);
   agRenderList();
-  $("#agModel").value = ag.cur.model;
+  agSelectModel(ag.cur.model);
   $("#agMode").value = ag.cur.mode;
   agSetWorkspace(ag.cur.host_folder || ag.cur.workspace);
   agRenderTodos(ag.cur.todos);
@@ -316,7 +318,7 @@ async function agWaitStart(id) {
 
 function agBusy(on) {
   if (on) agWorking(ag.working?.querySelector(".lbl").textContent || "Thinking…"); else agWorkingOff();
-  $("#agSend").hidden = on; $("#agStop").hidden = !on; $("#agModel").disabled = on; $("#agWorkspace").disabled = on || agPods(); }
+  $("#agSend").hidden = on; $("#agStop").hidden = !on; $("#agModel").disabled = on; $("#agEngine").disabled = on; $("#agWorkspace").disabled = on || agPods(); }
 function agDetach() { try { ag.reader?.cancel(); } catch { /* already closed */ } ag.reader = null; }
 
 async function agAttach(start) {
@@ -361,7 +363,7 @@ async function agSend(prompt) {
     if (!ag.cur) {
       if (agPods()) agBox().innerHTML = `<div class="notice">Starting this agent's pod…</div>`;
       ag.cur = await agApi("/api/agent/sessions", { method: "POST", body: JSON.stringify({
-        workspace: $("#agWorkspace").value.trim(), model: $("#agModel").value, mode: $("#agMode").value }) });
+        workspace: $("#agWorkspace").value.trim(), model: agModelId(), mode: $("#agMode").value }) });
       store.set("agSession", ag.cur.id);
       if (!agPods()) agRemember(ag.cur.workspace);
       agSetWorkspace(ag.cur.host_folder || ag.cur.workspace);
@@ -409,9 +411,11 @@ $("#agMode").addEventListener("change", async () => {
   store.set("agMode", $("#agMode").value);
   if (ag.cur) { try { ag.cur = { ...ag.cur, ...(await agApi(`/api/agent/sessions/${ag.cur.id}`, { method: "PATCH", body: JSON.stringify({ mode: $("#agMode").value }) })) }; } catch (e) { banner(e.message); } }
 });
-$("#agModel").addEventListener("change", async () => {
-  store.set("agModel", $("#agModel").value);
-  if (ag.cur) { try { await agApi(`/api/agent/sessions/${ag.cur.id}`, { method: "PATCH", body: JSON.stringify({ model: $("#agModel").value }) }); } catch (e) { banner(e.message); } }
-});
+async function agModelChanged() {
+  store.set("agModel", agModelId());
+  if (ag.cur) { try { await agApi(`/api/agent/sessions/${ag.cur.id}`, { method: "PATCH", body: JSON.stringify({ model: agModelId() }) }); } catch (e) { banner(e.message); } }
+}
+$("#agModel").addEventListener("change", () => { fillEngineMenu(agMenus, store.get("agModel", null)); agModelChanged(); });
+$("#agEngine").addEventListener("change", agModelChanged);
 
 agInit();
