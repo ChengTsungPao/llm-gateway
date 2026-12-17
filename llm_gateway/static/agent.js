@@ -44,10 +44,13 @@ async function agInit() {
     $("#agComposer").hidden = true; $("#agWorkspaceRow").hidden = true; $(".agent-head").hidden = true;
     return;
   }
-  $("#agModel").innerHTML = byName(ag.info.models).map((m) => modelOption(m.id, m.name, m.context, "")).join("")
-    || `<option value="">No model is marked "tools": true</option>`;
-  $("#agModel").value = store.get("agModel", ag.info.models[0]?.id || "");
-  if (!$("#agModel").value && ag.info.models[0]) $("#agModel").value = ag.info.models[0].id;
+  // every model can run the agent; the ones marked "tools": true passed the agent evaluation and come first
+  const agModels = [...ag.info.models.filter((m) => m.tools), ...byRank(ag.info.models.filter((m) => !m.tools))];
+  $("#agModel").innerHTML = agModels.map((m) => modelOption(m.id, m.name, m.context, m.tools ? "recommended for agent work" : "")).join("")
+    || `<option value="">No models</option>`;
+  const firstAgModel = agModels[0]?.id || "";
+  $("#agModel").value = store.get("agModel", firstAgModel);
+  if (!$("#agModel").value && firstAgModel) $("#agModel").value = firstAgModel;
   // closed menu shows "default"; the open menu explains each mode
   $("#agMode").innerHTML = ag.info.modes.map((m) => `<option value="${m}" data-short="${m}">${AG_MODES[m] || m}</option>`).join("");
   $("#agMode").value = store.get("agMode", ag.info.default_mode);
