@@ -101,8 +101,8 @@ All settings: [docs/configuration.md](docs/configuration.md).
 ## Models (RTX 3060 12 GB)
 
 Speeds are tokens/s through the gateway (`scripts/measure.py`) on a Chinese chat prompt and an English
-coding prompt; the Models page draws them as bars, with a dashed line at 30 tok/s. **Agent** = offered in
-the Agent menu (see below).
+coding prompt; the Models page draws them as bars, with a dashed line at 30 tok/s. **Agent** = recommended
+for agent work: listed first in the Agent menu, which offers every model (see below).
 
 To re-measure, with the gateway running (all profiles if no id is given; `--write` stores the results in
 `config.json`):
@@ -155,7 +155,8 @@ with llama.cpp. Per-profile details (quantization, launch flags) are on the Mode
 
 ### How agent models are chosen
 
-A model goes into the Agent menu if it succeeds in **at least 60%** of a real-task evaluation: 6
+Every model can be picked in the Agent menu. A model is marked `"tools": true` (recommended, listed
+first) if it succeeds in **at least 60%** of a real-task evaluation: 6
 coding tasks × 3 runs, each run checked automatically.
 
 | Model | Result |

@@ -40,7 +40,7 @@ Each entry in `profiles`:
 | `url`, `engine` | external | The engine's base URL, and `strata`, `llamacpp` or `openai` (how `think` is passed on). |
 | `model_path` | llamacpp | GGUF file. |
 | `args` | no | Extra `llama-server` flags, e.g. `["-ngl","99","-ncmoe","12"]`. |
-| `tools` | no | `true`: offered in the Agent menu (see the README for how models are chosen). |
+| `tools` | no | `true`: recommended for agent work, listed first in the Agent menu (every model is offered; see the README for how models are chosen). |
 | `placement` | no | `gpu` or `gpu+cpu`, shown as a tag. |
 | `max_context`, `type`, `size_gb`, `notes`, `quant`, `bits`, `params_b` | no | Shown in the UI. `bits` = file size × 8 ÷ parameters (includes unquantized parts, so above the nominal bits). |
 | `speed_tps`, `speed_zh_tps` | no | Measured tok/s on an English coding and a Chinese chat prompt (`scripts/measure.py --write config.json`). |

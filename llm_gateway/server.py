@@ -505,8 +505,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     def agent_model(model_id: str) -> str:
         p = cfg.profile(model_id)
-        if not p or not p.tools:
-            raise HTTPException(400, f"'{model_id}' is not a model marked for agent use (\"tools\": true)")
+        if not p:
+            raise HTTPException(400, f"unknown model '{model_id}'")
         return p.id
 
     @app.exception_handler(HostError)
@@ -518,7 +518,7 @@ def create_app(cfg: Config) -> FastAPI:
         return {
             **await host.info(),
             "modes": MODES, "default_mode": cfg.agent.default_mode,
-            "models": [{"id": p.id, "name": p.name, "context": p.context} for p in cfg.profiles if p.tools],
+            "models": [{"id": p.id, "name": p.name, "context": p.context, "tools": p.tools} for p in cfg.profiles],
             "tools": [{"name": t.name, "risk": t.risk.value, "description": t.description} for t in runtime.tools()],
             "mcp_errors": runtime.startup_errors,
         }
