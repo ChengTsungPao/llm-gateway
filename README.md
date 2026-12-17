@@ -103,6 +103,19 @@ All settings: [docs/configuration.md](docs/configuration.md).
 Speeds are tokens/s through the gateway (`scripts/measure.py`) on a Chinese chat prompt and an English
 coding prompt. **Agent** = offered in the Agent menu (see below).
 
+Model IDs read `<model>-<quant>-<context>-<engine>`, e.g. `qwen4-35b-a3b-iq3xxs-32k-strata` is Qwen4
+35B-A3B with UD-IQ3_XXS weights and a 32K context, served by Strata.
+
+| Part | Values |
+|---|---|
+| model | family and size: `qwen4-35b-a3b`, `gemma4-12b`, `llama3.1-8b` |
+| quant | `q4km` (Q4_K_M), `q40` (Q4_0), `qat` (Gemma QAT Q4_0), `mxfp4`, `iq4xs` / `iq3xxs` / `iq2xxs` (Unsloth UD), `compact` (Strata's own pack) |
+| context | `4k`, `8k`, `32k`, `64k` |
+| engine | `strata`, `llamacpp` (llama-server), or `ollama` (an Ollama model; Ollama runs it with llama.cpp) |
+
+Extras such as `mtp` or `draft` (speculative decoding) sit before the context:
+`gemma4-12b-qat-mtp-8k-ollama`, `qwen3-14b-draft-q4km-8k-llamacpp`.
+
 | Model | Context | Engine | Runs on | Chinese | English | Agent |
 |---|---|---|---|---:|---:|:---:|
 | **30B and up** | | | | | | |
