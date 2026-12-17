@@ -328,7 +328,7 @@ function renderModels() {
     ].filter(([, v]) => v);
     return head + `<article class="model${active ? " active" : ""}">
       <div class="name">${esc(p.name)} <span class="id">${esc(p.id)}</span>
-        <span class="tag">${esc(p.engine || p.backend)}</span>${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
+        ${engineTag(p)}${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
         ${p.placement ? `<span class="tag ${p.placement === "gpu" ? "on-gpu" : "on-cpu"}" title="${p.placement === "gpu" ? "The whole model is on the GPU" : "Too big for the GPU: part of it runs on the CPU / system RAM"}">${p.placement === "gpu" ? "GPU" : "GPU+CPU"}</span>` : ""}
         ${active ? '<span class="tag on">Loaded</span>' : ""}</div>
       <div class="facts"><span>context <b>${fmtCtx(p.context)}</b>${p.max_context ? ` / max ${fmtCtx(p.max_context)}` : ""}</span>
@@ -433,7 +433,7 @@ function fillEngines(id) {
   if (members.length < 2) return;
   const key = members.map((m) => m.id).join(",");
   if (sel.dataset.key !== key) {
-    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-hint="${esc([m.quant,
+    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-tags="${esc(engineTags([m]))}" data-tagonly data-hint="${esc([m.quant,
       m.speed_zh_tps ? `~${m.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))}">${esc(m.engine || m.backend)}</option>`).join("");
     sel.dataset.key = key;
   }
@@ -450,9 +450,8 @@ function renderChatHead() {
   if (!sel.options.length && profiles.length) {
     sel.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
       const members = groupMembers(p);
-      const hint = members.length > 1 ? members.map((m) => m.engine || m.backend).join(" / ")
-        : [p.engine || p.backend, p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
-      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint);
+      const hint = members.length > 1 ? "" : [p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
+      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members));
     }).join("");
     const saved = store.get("model", null);
     selectChatProfile((saved && prof(saved)) ? saved : (status.active || profiles[0].id));
@@ -464,6 +463,11 @@ function renderChatHead() {
   const usedTxt = used ? `~${used >= 1024 ? (used / 1024).toFixed(1) + "K" : used} / ` : "";
   $("#chatCtx").textContent = `context ${usedTxt}${fmtCtx(p.context)} · ${note}`;
 }
+// Every model shows which engine runs it, as a coloured tag.
+const ENGINES = { ollama: "Ollama", llamacpp: "llama.cpp", strata: "Strata" };
+const engineKey = (p) => p.engine || p.backend;
+const engineTag = (p) => `<span class="tag eng-${esc(engineKey(p))}">${esc(ENGINES[engineKey(p)] || engineKey(p))}</span>`;
+const engineTags = (list) => list.map((p) => `${ENGINES[engineKey(p)] || engineKey(p)}|eng-${engineKey(p)}`).join(";");   // for the picker
 // Engine menus list a group's profiles alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
 const byName = (list) => [...list].sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
 // Model lists come in size sections, biggest first. Inside a section: Qwen, then Gemma, then the rest;
@@ -481,9 +485,9 @@ function sectionTitle(members) {
   return lo === hi ? `${lo}B` : `${lo}–${hi}B`;
 }
 // Closed menu: "Qwen3 8B · 32K"; open menu: the full name plus a hint line.
-function modelOption(id, name, context, hint) {
+function modelOption(id, name, context, hint, tags = "") {
   const short = `${name.split(" · ")[0]} · ${fmtCtx(context)}`;
-  return `<option value="${esc(id)}" data-short="${esc(short)}" data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
+  return `<option value="${esc(id)}" data-short="${esc(short)}"${tags ? ` data-tags="${esc(tags)}"` : ""} data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
 }
 // Same rough estimate the server uses: CJK chars ≈ 1 token, other text ≈ 3.5 chars per token.
 function estimateTokens(messages) {
