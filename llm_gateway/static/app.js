@@ -650,18 +650,17 @@ $("#input").addEventListener("input", autosize);
 $("#stopBtn").addEventListener("click", () => abortCtl?.abort());
 
 // ── API page ──────────────────────────────────────────────────────────────
+const apiMenus = { model: $("#apiModel"), engine: $("#apiEngine"), wrap: $("#apiEngineWrap") };   // same menus as Chat
 function renderApi() {
   const base = location.origin;
   $("#baseUrl").textContent = base + "/v1";
   const auth = store.get("key", "") ? ' -H "Authorization: Bearer $LLM_GATEWAY_KEY"' : "";
-  const sel = $("#apiModel");
-  if (!sel.options.length && profiles.length) {
-    sel.innerHTML = byRank(profiles).map((p) => modelOption(p.id, p.name, p.context,
-      [p.tools ? "agent / coding tools" : "", p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))).join("");
-    sel.value = store.get("apiModel", status.active || profiles[0].id);
-    if (!sel.value) sel.value = profiles[0].id;
+  if (!apiMenus.model.options.length && profiles.length) {
+    fillModelMenu(apiMenus, (p) => p.tools ? "recommended for agent work" : "");
+    const saved = store.get("apiModel", null);
+    selectProfile(apiMenus, prof(saved) ? saved : (status.active || profiles[0].id));
   }
-  const example = sel.value || profiles[0]?.id || "qwen3-8b-q4km-8k-ollama";
+  const example = pickedProfileId(apiMenus) || profiles[0]?.id || "qwen3-8b-q4km-8k-ollama";
   $("#apiModelNote").textContent = `model id: ${example}`;
   const eps = [
     { m: "GET", p: "/v1/models", d: "List all models, with context size and whether each is loaded.", c: `curl ${base}/v1/models${auth}` },
@@ -715,7 +714,10 @@ async function init() {
 enhanceSelect($("#chatModel"), "Model");
 enhanceSelect($("#chatEngine"), "Engine");
 enhanceSelect($("#apiModel"), "Model");
-$("#apiModel").addEventListener("change", () => { store.set("apiModel", $("#apiModel").value); renderApi(); });
+enhanceSelect($("#apiEngine"), "Engine");
+function apiModelChanged() { store.set("apiModel", pickedProfileId(apiMenus)); renderApi(); }
+$("#apiModel").addEventListener("change", () => { fillEngineMenu(apiMenus, store.get("apiModel", null)); apiModelChanged(); });
+$("#apiEngine").addEventListener("change", apiModelChanged);
 showView(store.get("view", "chat"));
 init();
 setInterval(pollStatus, 2000);
