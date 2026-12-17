@@ -451,7 +451,7 @@ function renderChatHead() {
     sel.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
       const members = groupMembers(p);
       const hint = members.length > 1 ? "" : [p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
-      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members));
+      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members), members.length > 1);
     }).join("");
     const saved = store.get("model", null);
     selectChatProfile((saved && prof(saved)) ? saved : (status.active || profiles[0].id));
@@ -464,10 +464,15 @@ function renderChatHead() {
   $("#chatCtx").textContent = `context ${usedTxt}${fmtCtx(p.context)} · ${note}`;
 }
 // Every model shows which engine runs it, as a coloured tag.
-const ENGINES = { ollama: "Ollama", llamacpp: "llama.cpp", strata: "Strata" };
-const engineKey = (p) => p.engine || p.backend;
-const engineTag = (p) => `<span class="tag eng-${esc(engineKey(p))}">${esc(ENGINES[engineKey(p)] || engineKey(p))}</span>`;
-const engineTags = (list) => list.map((p) => `${ENGINES[engineKey(p)] || engineKey(p)}|eng-${engineKey(p)}`).join(";");   // for the picker
+// The coloured tag is the inference engine; a grey tag names the app that launches it, when that is not the
+// gateway. Ollama is an app, not an engine: its logs show every model here loaded through llama.cpp's llama-server.
+const ENGINES = { llamacpp: "llama.cpp", strata: "Strata" };
+const engineKey = (p) => p.backend === "ollama" ? "llamacpp" : (p.engine || p.backend);
+const appOf = (p) => p.backend === "ollama" ? "Ollama" : "";
+const tagList = (p) => [[ENGINES[engineKey(p)] || engineKey(p), `eng-${engineKey(p)}`], ...(appOf(p) ? [[appOf(p), "app"]] : [])];
+const engineTag = (p) => tagList(p).map(([label, cls]) => `<span class="tag ${esc(cls)}">${esc(label)}</span>`).join("");
+const engineTags = (list) => (list.length > 1 ? list.map((p) => tagList(p)[0]) : tagList(list[0]))
+  .map(([label, cls]) => `${label}|${cls}`).join(";");   // for the picker
 // Engine menus list a group's profiles alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
 const byName = (list) => [...list].sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
 // Model lists come in size sections, biggest first. Inside a section: Qwen, then Gemma, then the rest;
@@ -485,9 +490,9 @@ function sectionTitle(members) {
   return lo === hi ? `${lo}B` : `${lo}–${hi}B`;
 }
 // Closed menu: "Qwen3 8B · 32K"; open menu: the full name plus a hint line.
-function modelOption(id, name, context, hint, tags = "") {
+function modelOption(id, name, context, hint, tags = "", multi = false) {
   const short = `${name.split(" · ")[0]} · ${fmtCtx(context)}`;
-  return `<option value="${esc(id)}" data-short="${esc(short)}"${tags ? ` data-tags="${esc(tags)}"` : ""} data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
+  return `<option value="${esc(id)}" data-short="${esc(short)}"${tags ? ` data-tags="${esc(tags)}"` : ""}${multi ? " data-multi" : ""} data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
 }
 // Same rough estimate the server uses: CJK chars ≈ 1 token, other text ≈ 3.5 chars per token.
 function estimateTokens(messages) {

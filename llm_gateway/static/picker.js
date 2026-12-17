@@ -7,7 +7,8 @@
 //   open:    a list with the full label and an optional hint line (<option data-hint="...">);
 //            a bottom sheet on phones, a small menu under the button on larger screens.
 //   tags:    <option data-tags="Strata|eng-strata;Ollama|eng-ollama"> draws coloured tags after the label;
-//            the closed button shows them only when there is one. data-tagonly: draw the tag instead of the label.
+//            the closed button leaves them out for data-multi (one choice per engine, picked in another menu).
+//            data-tagonly: draw the tags instead of the label.
 const pickerTags = (o) => (o?.dataset.tags || "").split(";").filter(Boolean)
   .map((t) => { const [label, cls] = t.split("|"); return `<span class="tag ${esc(cls || "")}">${esc(label)}</span>`; }).join("");
 
@@ -21,7 +22,7 @@ function enhanceSelect(sel, title) {
 
   const sync = () => {
     const o = sel.selectedOptions[0];
-    const one = o && !(o.dataset.tags || "").includes(";");
+    const one = o && o.dataset.multi == null;
     btn.innerHTML = `${o?.dataset.tagonly != null ? "" : `<span class="picker-label"></span>`}${one ? pickerTags(o) : ""}<span class="picker-caret" aria-hidden="true">▾</span>`;
     const label = btn.querySelector(".picker-label");
     if (label) label.textContent = o ? (o.dataset.short || o.textContent) : "—";
