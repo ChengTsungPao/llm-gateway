@@ -305,7 +305,7 @@ $("#unloadBtn").addEventListener("click", async () => {
 // ── models page ───────────────────────────────────────────────────────────
 function renderModels() {
   const list = $("#modelList");
-  list.innerHTML = byName(profiles).map((p) => {
+  list.innerHTML = byRank(profiles).map((p) => {
     const active = p.id === status.active;
     const loading = p.id === status.loading || p.id === pendingActivate;
     const bar = (label, v) => v ? `<div class="speed"><span class="lbl">${label}</span><span class="track"><span class="fill${v < 30 ? " slow" : ""}" style="width:${Math.min(100, v / 80 * 100)}%"></span><span class="goal"></span></span><span class="val">${v} tok/s</span></div>` : "";
@@ -444,7 +444,7 @@ function selectChatProfile(id) {   // show a profile in the model and engine men
 function renderChatHead() {
   const sel = $("#chatModel");
   if (!sel.options.length && profiles.length) {
-    sel.innerHTML = byName(profiles).filter((p) => groupMembers(p)[0].id === p.id).map((p) => {
+    sel.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
       const members = groupMembers(p);
       const hint = members.length > 1 ? members.map((m) => m.engine || m.backend).join(" / ")
         : [p.engine || p.backend, p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
@@ -460,8 +460,11 @@ function renderChatHead() {
   const usedTxt = used ? `~${used >= 1024 ? (used / 1024).toFixed(1) + "K" : used} / ` : "";
   $("#chatCtx").textContent = `context ${usedTxt}${fmtCtx(p.context)} · ${note}`;
 }
-// Model menus list models alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
+// Engine menus list a group's profiles alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
 const byName = (list) => [...list].sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
+// Model lists: bigger models first, then longer context, then newer (added later to config.json).
+const byRank = (list) => [...list].sort((x, y) => (y.params_b || 0) - (x.params_b || 0) || (y.context || 0) - (x.context || 0) ||
+  profiles.indexOf(y) - profiles.indexOf(x));
 // Closed menu: "Qwen3 8B · 32K"; open menu: the full name plus a hint line.
 function modelOption(id, name, context, hint) {
   const short = `${name.split(" · ")[0]} · ${fmtCtx(context)}`;
@@ -619,7 +622,7 @@ function renderApi() {
   const auth = store.get("key", "") ? ' -H "Authorization: Bearer $LLM_GATEWAY_KEY"' : "";
   const sel = $("#apiModel");
   if (!sel.options.length && profiles.length) {
-    sel.innerHTML = byName(profiles).map((p) => modelOption(p.id, p.name, p.context,
+    sel.innerHTML = byRank(profiles).map((p) => modelOption(p.id, p.name, p.context,
       [p.tools ? "agent / coding tools" : "", p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))).join("");
     sel.value = store.get("apiModel", status.active || profiles[0].id);
     if (!sel.value) sel.value = profiles[0].id;

@@ -41,7 +41,8 @@ def main() -> None:
     results = {}
     for pid in ids:
         try:
-            run(client, pid, "hi")  # load + warm up
+            # load + warm up with a full answer: "hi" alone leaves Strata's expert cache cold (12.9 vs 59 tok/s)
+            run(client, pid, "Write a Python function that checks whether a string is a palindrome, with one example.")
             results[pid] = {k: run(client, pid, p) for k, p in PROMPTS.items()}
             print(f"{pid}: en/code {results[pid]['speed_tps']} tok/s | zh {results[pid]['speed_zh_tps']} tok/s", flush=True)
         except httpx.HTTPError as e:
