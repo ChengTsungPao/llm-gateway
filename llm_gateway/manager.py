@@ -61,7 +61,7 @@ class Lease:
 
 def weights(p: Profile) -> tuple:
     """What has to be on the GPU for a profile; profiles with equal weights can share it."""
-    return (p.backend, p.model or p.model_path, tuple(p.args))
+    return (p.backend, p.model or p.model_path, p.url, tuple(p.args))
 
 
 class ModelManager:

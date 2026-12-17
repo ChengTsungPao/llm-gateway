@@ -292,6 +292,8 @@ class OllamaBackend(Backend):
 
 
 class LlamaCppBackend(Backend):
+    label = "llama-server"   # names the server in error messages
+
     def __init__(self, profile: Profile, cfg: Config, client: httpx.AsyncClient):
         super().__init__(profile, cfg, client)
         self.proc: subprocess.Popen | None = None
@@ -369,7 +371,7 @@ class LlamaCppBackend(Backend):
     async def chat(self, body: dict) -> dict:
         r = await self.client.post(f"{self.url}/v1/chat/completions", json=self._body(body, False), timeout=None)
         if r.status_code != 200:
-            raise BackendError(f"llama-server error {r.status_code}: {r.text[:300]}")
+            raise BackendError(f"{self.label} error {r.status_code}: {r.text[:300]}")
         d = r.json()
         d["model"] = self.profile.id
         return d
@@ -379,11 +381,64 @@ class LlamaCppBackend(Backend):
                                       json=self._body(body, True), timeout=None) as r:
             if r.status_code != 200:
                 text = (await r.aread()).decode(errors="replace")
-                yield _sse({"error": {"message": f"llama-server error {r.status_code}: {text[:300]}"}})
+                yield _sse({"error": {"message": f"{self.label} error {r.status_code}: {text[:300]}"}})
                 yield _sse("[DONE]")
                 return
             async for raw in r.aiter_raw():
                 yield raw
+
+
+# ── external engines ──────────────────────────────────────────────────────
+
+
+class ExternalBackend(LlamaCppBackend):
+    """An engine the gateway does not start or stop: Strata, or a llama-server started on the host
+    while the gateway runs in Docker (a Linux container cannot start Windows programs). It must
+    already be serving an OpenAI-compatible API at profile.url; requests pass straight through.
+
+    load() checks that it answers and clears Ollama's models off the GPU. unload() leaves it
+    running: stop it on the host (scripts/engines.ps1 stop) before loading an Ollama model, or
+    the two share the GPU and the second one spills into shared memory."""
+
+    def __init__(self, profile: Profile, cfg: Config, client: httpx.AsyncClient):
+        Backend.__init__(self, profile, cfg, client)
+        self.label = profile.engine
+
+    @property
+    def url(self) -> str:
+        return self.profile.url.rstrip("/")
+
+    async def load(self) -> None:
+        try:
+            r = await self.client.get(f"{self.url}/v1/models", timeout=10)
+        except httpx.HTTPError as e:
+            raise BackendError(f"{self.label} is not running at {self.url} ({type(e).__name__}); "
+                               f"start it on the host first: scripts/engines.ps1 start {self.profile.id}") from e
+        if r.status_code != 200:
+            raise BackendError(f"{self.label} at {self.url} answered {r.status_code}: {r.text[:300]}")
+        # Several profiles share one engine port; make sure it serves this profile's model, not another quant
+        served = [m.get("id") for m in (r.json().get("data") or [])]
+        if self.profile.model and served and self.profile.model not in served:
+            raise BackendError(f"{self.label} at {self.url} is serving {', '.join(map(str, served))}, not {self.profile.model}; "
+                               f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
+        await evict_ollama(self.client, self.cfg, keep=None, required=False)
+
+    async def unload(self) -> None:
+        pass
+
+    def _body(self, body: dict, stream: bool) -> dict:
+        if self.profile.engine == "llamacpp":
+            out = super()._body(body, stream)
+            if body.get("think") is False:   # Qwen4's template refuses thinking off with any effort but "off"
+                out["chat_template_kwargs"] = {**out["chat_template_kwargs"], "reasoning_effort": "off",
+                                               **(body.get("chat_template_kwargs") or {})}
+        else:
+            out = dict(body, stream=stream)
+            think = out.pop("think", None)
+            if self.profile.engine == "strata" and think is False:
+                out.setdefault("reasoning_effort", "off")   # thinking on = Strata's default effort
+        out["model"] = self.profile.model or self.profile.id
+        return out
 
 
 async def free_gpu(client: httpx.AsyncClient, cfg: Config) -> None:
@@ -399,4 +454,5 @@ async def free_gpu(client: httpx.AsyncClient, cfg: Config) -> None:
 
 
 def make_backend(profile: Profile, cfg: Config, client: httpx.AsyncClient) -> Backend:
-    return {"ollama": OllamaBackend, "llamacpp": LlamaCppBackend}[profile.backend](profile, cfg, client)
+    return {"ollama": OllamaBackend, "llamacpp": LlamaCppBackend,
+            "external": ExternalBackend}[profile.backend](profile, cfg, client)

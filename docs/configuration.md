@@ -34,15 +34,42 @@ Each entry in `profiles`:
 |---|---|---|
 | `id` | yes | Used as `model` in API calls. |
 | `name` | yes | Display name. |
-| `backend` | yes | `ollama` or `llamacpp`. |
+| `backend` | yes | `ollama`, `llamacpp` or `external` (see below). |
 | `context` | yes | Context window to load the model with (tokens). |
-| `model` | ollama | Ollama tag, e.g. `qwen3:8b`. |
+| `model` | ollama | Ollama tag, e.g. `qwen3:8b`. External: the model name the engine expects. |
+| `url`, `engine` | external | The engine's base URL, and `strata`, `llamacpp` or `openai` (how `think` is passed on). |
 | `model_path` | llamacpp | GGUF file. |
 | `args` | no | Extra `llama-server` flags, e.g. `["-ngl","99","-ncmoe","12"]`. |
 | `tools` | no | `true`: offered in the Agent menu (see the README for how models are chosen). |
 | `placement` | no | `gpu` or `gpu+cpu`, shown as a tag. |
 | `max_context`, `type`, `size_gb`, `notes`, `quant`, `bits`, `params_b` | no | Shown in the UI. `bits` = file size × 8 ÷ parameters (includes unquantized parts, so above the nominal bits). |
 | `speed_tps`, `speed_zh_tps` | no | Measured tok/s on an English coding and a Chinese chat prompt (`scripts/measure.py --write config.json`). |
+
+## External engines
+
+An `external` profile points at an engine the gateway does not start or stop. It must already serve an
+OpenAI-compatible API at `url`; the gateway checks it on load, clears Ollama's models off the GPU, and
+forwards requests to it. Use it for engines that run on the Windows host while the gateway runs in Docker
+(a Linux container cannot start Windows programs), such as [Strata](https://github.com/Niko1221/Strata) or
+a newer `llama-server`.
+
+```powershell
+scripts\engines.ps1 start qwen4-35b-a3b-compact    # Strata, Qwen4-35B-A3B Compact (port 8080)
+scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-strata     # Strata, UD-IQ3_XXS GGUF (port 8080)
+scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp   # llama.cpp, the same GGUF and settings (port 8793)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-strata      # the same two for UD-IQ4_XS (QWEN4_GGUF_IQ4XS)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-llamacpp
+scripts\engines.ps1 stop                           # before using an Ollama profile again
+```
+
+`start` stops the other engine first, so only one holds the GPU. The gateway cannot stop an external
+engine: stop it before loading an Ollama or `llamacpp` profile, or both share the GPU and the second
+spills into system RAM. Strata refuses requests addressed to `host.docker.internal` (DNS rebinding
+protection); the script allows that name with `STRATA_ALLOWED_HOSTS` and Strata still listens on
+127.0.0.1 only.
+
+`Qwen/Qwen4-35B-A3B-FP8` has no profile: FP8 safetensors need an engine such as vLLM and about 35 GB of
+GPU memory; neither Strata nor llama.cpp loads them.
 
 ## Where the models come from
 

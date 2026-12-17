@@ -8,7 +8,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-BACKENDS = ("ollama", "llamacpp")
+BACKENDS = ("ollama", "llamacpp", "external")
+# external: an engine the gateway does not start, already serving an OpenAI-compatible API at `url`.
+# The engine decides how the "think" flag is passed on (backends.ExternalBackend._body).
+ENGINES = ("strata", "llamacpp", "openai")
 
 
 class ConfigError(ValueError):
@@ -21,8 +24,11 @@ class Profile:
     name: str
     backend: str
     context: int
-    model: str = ""          # ollama model tag
+    model: str = ""          # ollama model tag; external: the model name the engine expects
     model_path: str = ""     # llamacpp GGUF path
+    url: str = ""            # external: the engine's base URL (without /v1)
+    engine: str = ""         # external: one of ENGINES
+    group: str = ""          # same model and settings on another engine: the chat menu lists a group once
     args: tuple[str, ...] = ()
     max_context: int | None = None
     type: str = ""
@@ -41,7 +47,9 @@ class Profile:
             "id": self.id,
             "name": self.name,
             "backend": self.backend,
-            "model": self.model or Path(self.model_path).name,
+            "engine": self.engine,
+            "group": self.group,
+            "model": self.model or Path(self.model_path).name or self.engine,
             "context": self.context,
             "max_context": self.max_context,
             "type": self.type,
@@ -131,6 +139,11 @@ def _profile(raw: dict, index: int) -> Profile:
         raise ConfigError(f"{where}: ollama profiles need 'model' (an Ollama tag)")
     if raw["backend"] == "llamacpp" and not raw.get("model_path"):
         raise ConfigError(f"{where}: llamacpp profiles need 'model_path' (a GGUF file)")
+    if raw["backend"] == "external":
+        if not raw.get("url"):
+            raise ConfigError(f"{where}: external profiles need 'url' (the engine's base URL)")
+        if raw.get("engine") not in ENGINES:
+            raise ConfigError(f"{where}: external profiles need 'engine', one of {ENGINES}")
     if not isinstance(raw["context"], int) or raw["context"] <= 0:
         raise ConfigError(f"{where}: 'context' must be a positive integer")
     return Profile(
@@ -140,6 +153,9 @@ def _profile(raw: dict, index: int) -> Profile:
         context=raw["context"],
         model=raw.get("model", ""),
         model_path=raw.get("model_path", ""),
+        url=raw.get("url", ""),
+        engine=raw.get("engine", ""),
+        group=raw.get("group", ""),
         args=tuple(str(a) for a in raw.get("args", [])),
         max_context=raw.get("max_context"),
         type=raw.get("type", ""),
