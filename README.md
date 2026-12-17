@@ -101,7 +101,15 @@ All settings: [docs/configuration.md](docs/configuration.md).
 ## Models (RTX 3060 12 GB)
 
 Speeds are tokens/s through the gateway (`scripts/measure.py`) on a Chinese chat prompt and an English
-coding prompt. **Agent** = offered in the Agent menu (see below).
+coding prompt; the Models page draws them as bars, with a dashed line at 30 tok/s. **Agent** = offered in
+the Agent menu (see below).
+
+To re-measure, with the gateway running (all profiles if no id is given; `--write` stores the results in
+`config.json`):
+
+```bash
+uv run python scripts/measure.py --write config.json qwen4-35b-a3b-iq4xs-32k-strata
+```
 
 Model IDs read `<model>-<quant>-<context>-<engine>`, e.g. `qwen4-35b-a3b-iq3xxs-32k-strata` is Qwen4
 35B-A3B with UD-IQ3_XXS weights and a 32K context, served by Strata.
