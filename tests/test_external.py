@@ -95,3 +95,14 @@ def test_group_is_exposed_for_the_engine_menu(tmp_path):
     cfg = cfg_for(tmp_path, [dict(STRATA, group=g), dict(LLAMA_EXT, group=g)])
     assert [p.public()["group"] for p in cfg.profiles] == [g, g]
     assert [p.public()["engine"] for p in cfg.profiles] == ["strata", "llamacpp"]
+
+
+async def test_external_load_refuses_an_engine_serving_another_quant(tmp_path):
+    cfg = cfg_for(tmp_path, [dict(STRATA, id="qwen4-iq4", model="qwen4-35b-a3b-ud-iq4_xs")])
+
+    def other(req):
+        return httpx.Response(200, json={"data": [{"id": "qwen4-35b-a3b-ud-iq3_xxs"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(other)) as client:
+        with pytest.raises(BackendError, match=r"serving qwen4-35b-a3b-ud-iq3_xxs, not qwen4-35b-a3b-ud-iq4_xs.*start qwen4-iq4"):
+            await ExternalBackend(cfg.profiles[0], cfg, client).load()

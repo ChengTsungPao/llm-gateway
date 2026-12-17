@@ -57,6 +57,8 @@ a newer `llama-server`.
 scripts\engines.ps1 start qwen4-35b-a3b-compact    # Strata, Qwen4-35B-A3B Compact (port 8080)
 scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-strata     # Strata, UD-IQ3_XXS GGUF (port 8080)
 scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp   # llama.cpp, the same GGUF and settings (port 8793)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-strata      # the same two for UD-IQ4_XS (QWEN4_GGUF_IQ4XS)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-llamacpp
 scripts\engines.ps1 stop                           # before using an Ollama profile again
 ```
 

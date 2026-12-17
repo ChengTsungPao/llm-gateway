@@ -9,10 +9,12 @@ the gateway, run `stop`, or the two share the 12 GB GPU and the second one spill
     scripts\engines.ps1 start qwen4-35b-a3b-compact           # Strata, Qwen4-35B-A3B Compact (Strata's own pack)
     scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-strata     # Strata,    Qwen4-35B-A3B UD-IQ3_XXS GGUF
     scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp   # llama.cpp, the same GGUF and settings
+    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-strata      # the same two for UD-IQ4_XS
+    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-llamacpp
     scripts\engines.ps1 stop
     scripts\engines.ps1 status
 
-Paths come from .env (STRATA_CMD, STRATA_DATA_DIR, LLAMA_SERVER_QWEN4, QWEN4_GGUF); see .env.example.
+Paths come from .env (STRATA_CMD, STRATA_DATA_DIR, LLAMA_SERVER_QWEN4, QWEN4_GGUF, QWEN4_GGUF_IQ4XS); see .env.example.
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet('start', 'stop', 'status')][string]$Action,
@@ -38,6 +40,13 @@ function Setting([string]$name, [string]$default = '') {
 
 $StrataPort = 8080
 $LlamaPort = 8793
+
+# Unsloth GGUFs of Qwen4-35B-A3B: .env setting with the first shard's path, Strata's name for the quant, and how many
+# MoE layers llama.cpp keeps on the CPU so the rest fits in 12 GB of VRAM (bigger quant, more layers on the CPU)
+$Ggufs = @{
+    'iq3xxs' = @{ Path = 'QWEN4_GGUF';       Strata = 'ud-iq3_xxs'; CpuMoe = 'QWEN4_N_CPU_MOE';       CpuMoeDefault = '24' }
+    'iq4xs'  = @{ Path = 'QWEN4_GGUF_IQ4XS'; Strata = 'ud-iq4_xs';  CpuMoe = 'QWEN4_N_CPU_MOE_IQ4XS'; CpuMoeDefault = '27' }
+}
 
 function Stop-Strata {
     $strata = Setting 'STRATA_CMD'
@@ -82,39 +91,42 @@ switch ($Action) {
                 Wait-Ready "http://127.0.0.1:$StrataPort" 600
                 "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
             }
-            'qwen4-35b-a3b-iq3xxs-strata' {
-                # The same GGUF and settings as the llama.cpp profile: 16K, one request, no MTP drafting, no vision.
-                Stop-Llama
-                $strata = Setting 'STRATA_CMD'
-                $env:STRATA_DATA_DIR = Setting 'STRATA_DATA_DIR'
-                $env:STRATA_ALLOWED_HOSTS = 'host.docker.internal'
-                $dir = Split-Path (Setting 'QWEN4_GGUF')
-                & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model ud-iq3_xxs --model-path `"$dir`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context 16k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --restart --no-tui --yes"
-                if ($LASTEXITCODE -ne 0) { throw "strata launch failed ($LASTEXITCODE)" }
-                Wait-Ready "http://127.0.0.1:$StrataPort" 1200
-                "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
-            }
-            'qwen4-35b-a3b-iq3xxs-llamacpp' {
+            { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$' } {
+                # One Unsloth GGUF, run on either engine with the same settings: 16K, one request, no MTP, no vision.
+                $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
+                $q = $Ggufs[$Matches[1]]; $engine = $Matches[2]
+                $gguf = Setting $q.Path
+                $ctx = [int](Setting 'QWEN4_CONTEXT' '16384')   # the same on both engines
+                if ($engine -eq 'strata') {
+                    Stop-Llama
+                    $strata = Setting 'STRATA_CMD'
+                    $env:STRATA_DATA_DIR = Setting 'STRATA_DATA_DIR'
+                    $env:STRATA_ALLOWED_HOSTS = 'host.docker.internal'
+                    & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model $($q.Strata) --model-path `"$(Split-Path $gguf)`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context $($ctx / 1024)k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --restart --no-tui --yes"
+                    if ($LASTEXITCODE -ne 0) { throw "strata launch failed ($LASTEXITCODE)" }
+                    Wait-Ready "http://127.0.0.1:$StrataPort" 1200
+                    "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
+                    break
+                }
                 Stop-Strata; Stop-Llama
                 $server = Setting 'LLAMA_SERVER_QWEN4'
-                $gguf = Setting 'QWEN4_GGUF'
-                $nCpuMoe = Setting 'QWEN4_N_CPU_MOE' '24'
+                $nCpuMoe = Setting $q.CpuMoe $q.CpuMoeDefault
                 New-Item -ItemType Directory -Force "$root\logs" | Out-Null
-                $log = "$root\logs\engine-qwen4-35b-a3b-iq3xxs-llamacpp.log"
+                $log = "$root\logs\engine-$Name.log"
                 # Ollama's bundled llama-server keeps its CUDA backend in a subfolder, which it does not search on its own
                 $cuda = Get-ChildItem (Split-Path $server) -Directory -Filter 'cuda_v*' -ErrorAction SilentlyContinue |
                     Sort-Object Name -Descending | Where-Object { Test-Path "$($_.FullName)\ggml-cuda.dll" } | Select-Object -First 1
                 if ($cuda) { $env:GGML_BACKEND_PATH = "$($cuda.FullName)\ggml-cuda.dll"; $env:PATH = "$($cuda.FullName);$env:PATH" }
-                # same context and one request at a time as the Strata profile of the same GGUF; --cache-ram 0 drops
-                # llama-server's 8 GB prompt cache in RAM, which on a 32 GB machine pushes free RAM under 1 GB
-                $llamaArgs = @('-m', $gguf, '-c', '16384', '-np', '1', '--host', '127.0.0.1', '--port', "$LlamaPort", '--jinja',
-                          '-fa', 'on', '-ngl', '99', '--n-cpu-moe', $nCpuMoe, '--cache-ram', '0', '--alias', 'qwen4-35b-a3b')
+                # --cache-ram 0 drops llama-server's 8 GB prompt cache in RAM, which on a 32 GB machine
+                # pushes free RAM under 1 GB; Strata has no such cache, so the two stay comparable
+                $llamaArgs = @('-m', $gguf, '-c', "$ctx", '-np', '1', '--host', '127.0.0.1', '--port', "$LlamaPort", '--jinja',
+                          '-fa', 'on', '-ngl', '99', '--n-cpu-moe', $nCpuMoe, '--cache-ram', '0', '--alias', "qwen4-35b-a3b-$($q.Strata)")   # the id Strata serves the same GGUF as
                 $proc = Start-Process -FilePath $server -ArgumentList $llamaArgs -WindowStyle Hidden -PassThru `
                     -RedirectStandardOutput $log -RedirectStandardError "$log.err"
                 Wait-Ready "http://127.0.0.1:$LlamaPort" 600 $proc
                 "ready: http://127.0.0.1:$LlamaPort (gateway: http://host.docker.internal:$LlamaPort), log $log"
             }
-            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact, qwen4-35b-a3b-iq3xxs-strata or qwen4-35b-a3b-iq3xxs-llamacpp" }
+            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact or qwen4-35b-a3b-<iq3xxs|iq4xs>-<strata|llamacpp>" }
         }
     }
 }

@@ -416,6 +416,11 @@ class ExternalBackend(LlamaCppBackend):
                                f"start it on the host first: scripts/engines.ps1 start {self.profile.id}") from e
         if r.status_code != 200:
             raise BackendError(f"{self.label} at {self.url} answered {r.status_code}: {r.text[:300]}")
+        # Several profiles share one engine port; make sure it serves this profile's model, not another quant
+        served = [m.get("id") for m in (r.json().get("data") or [])]
+        if self.profile.model and served and self.profile.model not in served:
+            raise BackendError(f"{self.label} at {self.url} is serving {', '.join(map(str, served))}, not {self.profile.model}; "
+                               f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
         await evict_ollama(self.client, self.cfg, keep=None, required=False)
 
     async def unload(self) -> None:
