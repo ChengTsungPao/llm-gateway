@@ -231,6 +231,8 @@ details.think div { white-space: pre-wrap; margin-top: 4px; }
 .page-head p { margin: 0 0 16px; color: var(--muted); max-width: 72ch; }
 
 .model-list { display: grid; gap: 10px; }
+.size-section { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: .85rem; color: var(--muted); }
+.size-section:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .model { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px 16px; display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; align-items: center; }
 .model.active { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--accent); }
 .model .name { font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }

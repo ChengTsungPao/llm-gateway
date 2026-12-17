@@ -305,7 +305,11 @@ $("#unloadBtn").addEventListener("click", async () => {
 // ── models page ───────────────────────────────────────────────────────────
 function renderModels() {
   const list = $("#modelList");
-  list.innerHTML = byRank(profiles).map((p) => {
+  const ranked = byRank(profiles);
+  list.innerHTML = ranked.map((p, i) => {
+    const sec = sizeSection(p);
+    const head = i === 0 || sizeSection(ranked[i - 1]) !== sec
+      ? `<h3 class="size-section">${sectionTitle(ranked.filter((q) => sizeSection(q) === sec))}</h3>` : "";
     const active = p.id === status.active;
     const loading = p.id === status.loading || p.id === pendingActivate;
     const bar = (label, v) => v ? `<div class="speed"><span class="lbl">${label}</span><span class="track"><span class="fill${v < 30 ? " slow" : ""}" style="width:${Math.min(100, v / 80 * 100)}%"></span><span class="goal"></span></span><span class="val">${v} tok/s</span></div>` : "";
@@ -322,7 +326,7 @@ function renderModels() {
       ["Launch flags", p.args?.length ? p.args.join(" ") : ""],
       ["Notes", p.notes],
     ].filter(([, v]) => v);
-    return `<article class="model${active ? " active" : ""}">
+    return head + `<article class="model${active ? " active" : ""}">
       <div class="name">${esc(p.name)} <span class="id">${esc(p.id)}</span>
         <span class="tag">${esc(p.engine || p.backend)}</span>${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
         ${p.placement ? `<span class="tag ${p.placement === "gpu" ? "on-gpu" : "on-cpu"}" title="${p.placement === "gpu" ? "The whole model is on the GPU" : "Too big for the GPU: part of it runs on the CPU / system RAM"}">${p.placement === "gpu" ? "GPU" : "GPU+CPU"}</span>` : ""}
@@ -462,9 +466,20 @@ function renderChatHead() {
 }
 // Engine menus list a group's profiles alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
 const byName = (list) => [...list].sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
-// Model lists: bigger models first, then longer context, then newer (added later to config.json).
-const byRank = (list) => [...list].sort((x, y) => (y.params_b || 0) - (x.params_b || 0) || (y.context || 0) - (x.context || 0) ||
-  profiles.indexOf(y) - profiles.indexOf(x));
+// Model lists come in size sections, biggest first. Inside a section: Qwen, then Gemma, then the rest;
+// newer versions first (Qwen4 before Qwen3.6), then longer context, then profiles added later to config.json.
+const sizeB = (p) => parseFloat((p.name.match(/(\d+(?:\.\d+)?)B\b/) || [])[1]) || p.params_b || 0;   // "Gemma 4 26B-A4B" -> 26
+const SIZE_SECTIONS = [30, 14, 10, 0];   // 30B and up, 14-29B, 10-13B, under 10B
+const sizeSection = (p) => SIZE_SECTIONS.findIndex((min) => sizeB(p) >= min);
+const family = (p) => /^qwen/i.test(p.id) ? 0 : /^gemma/i.test(p.id) ? 1 : 2;
+const version = (p) => parseFloat((p.id.match(/^[a-z]+(\d+(?:\.\d+)?)/i) || [])[1]) || 0;   // qwen3.6-35b -> 3.6
+const byRank = (list) => [...list].sort((x, y) => sizeSection(x) - sizeSection(y) || family(x) - family(y) ||
+  version(y) - version(x) || sizeB(y) - sizeB(x) || (y.context || 0) - (x.context || 0) || profiles.indexOf(y) - profiles.indexOf(x));
+// Section title from the sizes in it: "30–35B", "12B".
+function sectionTitle(members) {
+  const sizes = members.map(sizeB), lo = Math.min(...sizes), hi = Math.max(...sizes);
+  return lo === hi ? `${lo}B` : `${lo}–${hi}B`;
+}
 // Closed menu: "Qwen3 8B · 32K"; open menu: the full name plus a hint line.
 function modelOption(id, name, context, hint) {
   const short = `${name.split(" · ")[0]} · ${fmtCtx(context)}`;

@@ -92,11 +92,11 @@ switch ($Action) {
                 "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
             }
             { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$' } {
-                # One Unsloth GGUF, run on either engine with the same settings: 16K, one request, no MTP, no vision.
+                # One Unsloth GGUF, run on either engine with the same settings: 32K, one request, no MTP, no vision.
                 $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
                 $q = $Ggufs[$Matches[1]]; $engine = $Matches[2]
                 $gguf = Setting $q.Path
-                $ctx = [int](Setting 'QWEN4_CONTEXT' '16384')   # the same on both engines
+                $ctx = [int](Setting 'QWEN4_CONTEXT' '32768')   # the same on both engines
                 if ($engine -eq 'strata') {
                     Stop-Llama
                     $strata = Setting 'STRATA_CMD'
