@@ -419,40 +419,50 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && $("#conv
 
 // Profiles with the same "group" are one model (same file and settings) on different engines: the model
 // menu lists the group once, and the engine menu next to it picks the profile.
+// A menu pair is { model, engine, wrap }: the model <select>, the engine <select> and the element that hides it.
+// The Chat and Agent pages use the same pair of menus. note(p) adds to an option's hint line.
 const groupOf = (p) => p.group || p.id;
 const groupMembers = (p) => byName(profiles.filter((q) => groupOf(q) === groupOf(p)));
-function chatProfileId() {
-  const p = prof($("#chatModel").value);
-  return p && groupMembers(p).length > 1 ? $("#chatEngine").value : $("#chatModel").value;
+const profileHint = (p, note) => [note(p), p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
+function fillModelMenu(menus, note = () => "") {
+  menus.model.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
+    const members = groupMembers(p);
+    const hint = members.length > 1 ? members.map(note).find(Boolean) || "" : profileHint(p, note);
+    return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members), members.length > 1);
+  }).join("");
+  menus.note = note;
 }
-function fillEngines(id) {
-  const p = prof($("#chatModel").value);
+function pickedProfileId(menus) {
+  const p = prof(menus.model.value);
+  return p && groupMembers(p).length > 1 ? menus.engine.value : menus.model.value;
+}
+function fillEngineMenu(menus, id) {
+  const p = prof(menus.model.value);
   const members = p ? groupMembers(p) : [];
-  const sel = $("#chatEngine");
-  $("#chatEngineWrap").hidden = members.length < 2;
+  const sel = menus.engine;
+  menus.wrap.hidden = members.length < 2;
   if (members.length < 2) return;
   const key = members.map((m) => m.id).join(",");
   if (sel.dataset.key !== key) {
-    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-tags="${esc(engineTags([m]))}" data-tagonly data-hint="${esc([m.quant,
-      m.speed_zh_tps ? `~${m.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))}">${esc(m.engine || m.backend)}</option>`).join("");
+    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-tags="${esc(engineTags([m]))}" data-tagonly data-hint="${esc(
+      profileHint(m, menus.note || (() => "")))}">${esc(m.engine || m.backend)}</option>`).join("");
     sel.dataset.key = key;
   }
   sel.value = members.some((m) => m.id === id) ? id : members[0].id;
 }
-function selectChatProfile(id) {   // show a profile in the model and engine menus
+function selectProfile(menus, id) {   // show a profile in the model and engine menus
   const p = prof(id);
   if (!p) return;
-  $("#chatModel").value = groupMembers(p)[0].id;
-  fillEngines(id);
+  menus.model.value = groupMembers(p)[0].id;
+  fillEngineMenu(menus, id);
 }
+const chatMenus = { model: $("#chatModel"), engine: $("#chatEngine"), wrap: $("#chatEngineWrap") };
+const chatProfileId = () => pickedProfileId(chatMenus);
+const selectChatProfile = (id) => selectProfile(chatMenus, id);
 function renderChatHead() {
   const sel = $("#chatModel");
   if (!sel.options.length && profiles.length) {
-    sel.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
-      const members = groupMembers(p);
-      const hint = members.length > 1 ? "" : [p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
-      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members), members.length > 1);
-    }).join("");
+    fillModelMenu(chatMenus);
     const saved = store.get("model", null);
     selectChatProfile((saved && prof(saved)) ? saved : (status.active || profiles[0].id));
   }
@@ -505,7 +515,7 @@ function estimateTokens(messages) {
 $("#thinkToggle").checked = store.get("think", false);
 $("#thinkToggle").addEventListener("change", () => store.set("think", $("#thinkToggle").checked));
 function chatModelChanged() { const id = chatProfileId(); store.set("model", id); const c = current(); if (c) { c.model = id; saveConvs(); } renderChatHead(); }
-$("#chatModel").addEventListener("change", () => { fillEngines(store.get("model", null)); chatModelChanged(); });
+$("#chatModel").addEventListener("change", () => { fillEngineMenu(chatMenus, store.get("model", null)); chatModelChanged(); });
 $("#chatEngine").addEventListener("change", chatModelChanged);
 
 function msgEl(m) {
