@@ -305,7 +305,11 @@ $("#unloadBtn").addEventListener("click", async () => {
 // ── models page ───────────────────────────────────────────────────────────
 function renderModels() {
   const list = $("#modelList");
-  list.innerHTML = byRank(profiles).map((p) => {
+  const ranked = byRank(profiles);
+  list.innerHTML = ranked.map((p, i) => {
+    const sec = sizeSection(p);
+    const head = i === 0 || sizeSection(ranked[i - 1]) !== sec
+      ? `<h3 class="size-section">${sectionTitle(ranked.filter((q) => sizeSection(q) === sec))}</h3>` : "";
     const active = p.id === status.active;
     const loading = p.id === status.loading || p.id === pendingActivate;
     const bar = (label, v) => v ? `<div class="speed"><span class="lbl">${label}</span><span class="track"><span class="fill${v < 30 ? " slow" : ""}" style="width:${Math.min(100, v / 80 * 100)}%"></span><span class="goal"></span></span><span class="val">${v} tok/s</span></div>` : "";
@@ -322,9 +326,9 @@ function renderModels() {
       ["Launch flags", p.args?.length ? p.args.join(" ") : ""],
       ["Notes", p.notes],
     ].filter(([, v]) => v);
-    return `<article class="model${active ? " active" : ""}">
+    return head + `<article class="model${active ? " active" : ""}">
       <div class="name">${esc(p.name)} <span class="id">${esc(p.id)}</span>
-        <span class="tag">${esc(p.engine || p.backend)}</span>${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
+        ${engineTag(p)}${p.type ? `<span class="tag">${p.type === "moe" ? "MoE" : "Dense"}</span>` : ""}
         ${p.placement ? `<span class="tag ${p.placement === "gpu" ? "on-gpu" : "on-cpu"}" title="${p.placement === "gpu" ? "The whole model is on the GPU" : "Too big for the GPU: part of it runs on the CPU / system RAM"}">${p.placement === "gpu" ? "GPU" : "GPU+CPU"}</span>` : ""}
         ${active ? '<span class="tag on">Loaded</span>' : ""}</div>
       <div class="facts"><span>context <b>${fmtCtx(p.context)}</b>${p.max_context ? ` / max ${fmtCtx(p.max_context)}` : ""}</span>
@@ -429,7 +433,7 @@ function fillEngines(id) {
   if (members.length < 2) return;
   const key = members.map((m) => m.id).join(",");
   if (sel.dataset.key !== key) {
-    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-hint="${esc([m.quant,
+    sel.innerHTML = members.map((m) => `<option value="${esc(m.id)}" data-tags="${esc(engineTags([m]))}" data-tagonly data-hint="${esc([m.quant,
       m.speed_zh_tps ? `~${m.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · "))}">${esc(m.engine || m.backend)}</option>`).join("");
     sel.dataset.key = key;
   }
@@ -446,9 +450,8 @@ function renderChatHead() {
   if (!sel.options.length && profiles.length) {
     sel.innerHTML = byRank(profiles.filter((p) => groupMembers(p)[0].id === p.id)).map((p) => {
       const members = groupMembers(p);
-      const hint = members.length > 1 ? members.map((m) => m.engine || m.backend).join(" / ")
-        : [p.engine || p.backend, p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
-      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint);
+      const hint = members.length > 1 ? "" : [p.quant, p.speed_zh_tps ? `~${p.speed_zh_tps} tok/s` : ""].filter(Boolean).join(" · ");
+      return modelOption(p.id, members.length > 1 ? p.group : p.name, p.context, hint, engineTags(members), members.length > 1);
     }).join("");
     const saved = store.get("model", null);
     selectChatProfile((saved && prof(saved)) ? saved : (status.active || profiles[0].id));
@@ -460,15 +463,36 @@ function renderChatHead() {
   const usedTxt = used ? `~${used >= 1024 ? (used / 1024).toFixed(1) + "K" : used} / ` : "";
   $("#chatCtx").textContent = `context ${usedTxt}${fmtCtx(p.context)} · ${note}`;
 }
+// Every model shows which engine runs it, as a coloured tag.
+// The coloured tag is the inference engine; a grey tag names the app that launches it, when that is not the
+// gateway. Ollama is an app, not an engine: its logs show every model here loaded through llama.cpp's llama-server.
+const ENGINES = { llamacpp: "llama.cpp", strata: "Strata" };
+const engineKey = (p) => p.backend === "ollama" ? "llamacpp" : (p.engine || p.backend);
+const appOf = (p) => p.backend === "ollama" ? "Ollama" : "";
+const tagList = (p) => [[ENGINES[engineKey(p)] || engineKey(p), `eng-${engineKey(p)}`], ...(appOf(p) ? [[appOf(p), "app"]] : [])];
+const engineTag = (p) => tagList(p).map(([label, cls]) => `<span class="tag ${esc(cls)}">${esc(label)}</span>`).join("");
+const engineTags = (list) => (list.length > 1 ? list.map((p) => tagList(p)[0]) : tagList(list[0]))
+  .map(([label, cls]) => `${label}|${cls}`).join(";");   // for the picker
 // Engine menus list a group's profiles alphabetically ("Qwen3 8B" before "Qwen3 14B": numbers compare as numbers).
 const byName = (list) => [...list].sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true }));
-// Model lists: bigger models first, then longer context, then newer (added later to config.json).
-const byRank = (list) => [...list].sort((x, y) => (y.params_b || 0) - (x.params_b || 0) || (y.context || 0) - (x.context || 0) ||
-  profiles.indexOf(y) - profiles.indexOf(x));
+// Model lists come in size sections, biggest first. Inside a section: Qwen, then Gemma, then the rest;
+// newer versions first (Qwen4 before Qwen3.6), then longer context, then profiles added later to config.json.
+const sizeB = (p) => parseFloat((p.name.match(/(\d+(?:\.\d+)?)B\b/) || [])[1]) || p.params_b || 0;   // "Gemma 4 26B-A4B" -> 26
+const SIZE_SECTIONS = [30, 14, 10, 0];   // 30B and up, 14-29B, 10-13B, under 10B
+const sizeSection = (p) => SIZE_SECTIONS.findIndex((min) => sizeB(p) >= min);
+const family = (p) => /^qwen/i.test(p.id) ? 0 : /^gemma/i.test(p.id) ? 1 : 2;
+const version = (p) => parseFloat((p.id.match(/^[a-z]+(\d+(?:\.\d+)?)/i) || [])[1]) || 0;   // qwen3.6-35b -> 3.6
+const byRank = (list) => [...list].sort((x, y) => sizeSection(x) - sizeSection(y) || family(x) - family(y) ||
+  version(y) - version(x) || sizeB(y) - sizeB(x) || (y.context || 0) - (x.context || 0) || profiles.indexOf(y) - profiles.indexOf(x));
+// Section title from the sizes in it: "30–35B", "12B".
+function sectionTitle(members) {
+  const sizes = members.map(sizeB), lo = Math.min(...sizes), hi = Math.max(...sizes);
+  return lo === hi ? `${lo}B` : `${lo}–${hi}B`;
+}
 // Closed menu: "Qwen3 8B · 32K"; open menu: the full name plus a hint line.
-function modelOption(id, name, context, hint) {
+function modelOption(id, name, context, hint, tags = "", multi = false) {
   const short = `${name.split(" · ")[0]} · ${fmtCtx(context)}`;
-  return `<option value="${esc(id)}" data-short="${esc(short)}" data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
+  return `<option value="${esc(id)}" data-short="${esc(short)}"${tags ? ` data-tags="${esc(tags)}"` : ""}${multi ? " data-multi" : ""} data-hint="${esc(`context ${fmtCtx(context)}${hint ? " · " + hint : ""}`)}">${esc(name)}</option>`;
 }
 // Same rough estimate the server uses: CJK chars ≈ 1 token, other text ≈ 3.5 chars per token.
 function estimateTokens(messages) {

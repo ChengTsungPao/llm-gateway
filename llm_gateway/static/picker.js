@@ -6,6 +6,11 @@
 //   closed:  a button with the short label   (<option data-short="default">)
 //   open:    a list with the full label and an optional hint line (<option data-hint="...">);
 //            a bottom sheet on phones, a small menu under the button on larger screens.
+//   tags:    <option data-tags="Strata|eng-strata;Ollama|eng-ollama"> draws coloured tags after the label;
+//            the closed button leaves them out for data-multi (one choice per engine, picked in another menu).
+//            data-tagonly: draw the tags instead of the label.
+const pickerTags = (o) => (o?.dataset.tags || "").split(";").filter(Boolean)
+  .map((t) => { const [label, cls] = t.split("|"); return `<span class="tag ${esc(cls || "")}">${esc(label)}</span>`; }).join("");
 
 function enhanceSelect(sel, title) {
   const btn = document.createElement("button");
@@ -17,8 +22,10 @@ function enhanceSelect(sel, title) {
 
   const sync = () => {
     const o = sel.selectedOptions[0];
-    btn.innerHTML = `<span class="picker-label"></span><span class="picker-caret" aria-hidden="true">▾</span>`;
-    btn.querySelector(".picker-label").textContent = o ? (o.dataset.short || o.textContent) : "—";
+    const one = o && o.dataset.multi == null;
+    btn.innerHTML = `${o?.dataset.tagonly != null ? "" : `<span class="picker-label"></span>`}${one ? pickerTags(o) : ""}<span class="picker-caret" aria-hidden="true">▾</span>`;
+    const label = btn.querySelector(".picker-label");
+    if (label) label.textContent = o ? (o.dataset.short || o.textContent) : "—";
     btn.title = o ? o.textContent : "";
     btn.disabled = sel.disabled || !sel.options.length;
   };
@@ -48,7 +55,7 @@ function openPicker(sel, btn, title) {
   const items = [...sel.options].map((o) => `
     <button type="button" class="picker-item${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}"
             data-value="${esc(o.value)}"${o.disabled ? " disabled" : ""}>
-      <span class="pi-text"><span class="pi-label">${esc(o.textContent)}</span>${o.dataset.hint ? `<span class="pi-hint">${esc(o.dataset.hint)}</span>` : ""}</span>
+      <span class="pi-text"><span class="pi-label">${o.dataset.tagonly != null ? "" : esc(o.textContent) + " "}${pickerTags(o)}</span>${o.dataset.hint ? `<span class="pi-hint">${esc(o.dataset.hint)}</span>` : ""}</span>
       <span class="pi-check" aria-hidden="true">${o.selected ? "✓" : ""}</span>
     </button>`).join("");
   layer.innerHTML = `<div class="picker-scrim"></div>
