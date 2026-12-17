@@ -1,6 +1,6 @@
 """Evaluate models as agents: real harness, real model (through the running gateway), fresh folder.
 
-    uv run --group dev python scripts/agent_eval.py --models qwen3-8b-agent gemma4-12b-agent --runs 3
+    uv run --group dev python scripts/agent_eval.py --models qwen3-8b-q4km-32k-ollama gemma4-12b-qat-32k-ollama --runs 3
 
 Six tasks, each with an automatic check. For every run it records whether the task succeeded,
 how many model calls it took, invalid tool calls (broken JSON, unknown tools, wrong arguments),

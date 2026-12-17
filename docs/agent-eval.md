@@ -43,5 +43,5 @@ opened the config file). Expect a helper that needs checking, not Claude.
 - **Not evaluated:** Gemma 4 26B and Qwen3.6 35B keep experts in system RAM (up to ~14 GB). The run was stopped for lack of memory. Run them with RAM free:
 
 ```bash
-uv run --group dev python scripts/agent_eval.py --models gemma4-26b-agent qwen3.6-35b-agent --runs 3
+uv run --group dev python scripts/agent_eval.py --models gemma4-26b-a4b-qat-32k-llamacpp qwen3.6-35b-a3b-q4km-32k-llamacpp --runs 3
 ```

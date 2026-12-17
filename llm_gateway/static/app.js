@@ -651,7 +651,7 @@ function renderApi() {
     sel.value = store.get("apiModel", status.active || profiles[0].id);
     if (!sel.value) sel.value = profiles[0].id;
   }
-  const example = sel.value || profiles[0]?.id || "qwen3-8b";
+  const example = sel.value || profiles[0]?.id || "qwen3-8b-q4km-8k-ollama";
   $("#apiModelNote").textContent = `model id: ${example}`;
   const eps = [
     { m: "GET", p: "/v1/models", d: "List all models, with context size and whether each is loaded.", c: `curl ${base}/v1/models${auth}` },

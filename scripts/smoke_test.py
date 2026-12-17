@@ -11,7 +11,7 @@ import time
 import httpx
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8790"
-A = sys.argv[2] if len(sys.argv) > 2 else "qwen3-8b"
+A = sys.argv[2] if len(sys.argv) > 2 else "qwen3-8b-q4km-8k-ollama"
 B = sys.argv[3] if len(sys.argv) > 3 else None
 c = httpx.Client(base_url=BASE, timeout=900)
 

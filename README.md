@@ -153,12 +153,12 @@ small local model fails some tasks, so check its work.
 - **Below 60% in the evaluation:** Llama 3.1 8B (broken tool calls), Mistral Nemo 12B (answers without doing the task).
 - **Tool calls not usable:** gpt-oss through llama.cpp returns its tool calls as text the server does not parse.
 - **No room for an agent's context:** Gemma 4 12B with the MTP draft model and Muse 30B do not fit 32K on 12 GB. The draft-free Gemma 4 12B QAT (32K) is the agent version.
-- **Not evaluated yet:** Gemma 4 26B and Qwen3.6 35B keep experts in system RAM (up to ~14 GB), and the run was stopped for lack of memory. Run `scripts/agent_eval.py --models gemma4-26b-agent qwen3.6-35b-agent` with RAM free.
+- **Not evaluated yet:** Gemma 4 26B and Qwen3.6 35B keep experts in system RAM (up to ~14 GB), and the run was stopped for lack of memory. Run `scripts/agent_eval.py --models gemma4-26b-a4b-qat-32k-llamacpp qwen3.6-35b-a3b-q4km-32k-llamacpp` with RAM free.
 
 ## Use with Claude Code, Codex and oh-my-pi
 
 Their prompts and tool definitions alone are ~20K (Claude Code) and ~13K (Codex) tokens, so use the
-64K profile `qwen3.5-9b-code`. Tested: each fixed a failing test project end to end (Claude Code
+64K profile `qwen3.5-9b-q4km-64k-ollama`. Tested: each fixed a failing test project end to end (Claude Code
 2.1.296 in 61 s, Codex in 50 s). Anthropic does not support Claude Code on non-Claude models; it works,
 but the model is far weaker than Claude.
 
@@ -166,8 +166,8 @@ but the model is far weaker than Claude.
 # Claude Code
 ANTHROPIC_BASE_URL=http://127.0.0.1:8790
 ANTHROPIC_AUTH_TOKEN=local
-ANTHROPIC_MODEL=qwen3.5-9b-code
-ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.5-9b-code
+ANTHROPIC_MODEL=qwen3.5-9b-q4km-64k-ollama
+ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.5-9b-q4km-64k-ollama
 CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536
 CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192
 CLAUDE_CODE_ATTRIBUTION_HEADER=0
@@ -175,7 +175,7 @@ CLAUDE_CODE_ATTRIBUTION_HEADER=0
 
 ```toml
 # Codex: ~/.codex/config.toml   (on Windows its own sandbox blocked commands; --sandbox danger-full-access worked)
-model = "qwen3.5-9b-code"
+model = "qwen3.5-9b-q4km-64k-ollama"
 model_provider = "llmgw"
 model_context_window = 65536
 [model_providers.llmgw]
@@ -192,7 +192,7 @@ providers:
     api: openai-completions
     auth: none
     compat: {supportsDeveloperRole: false, supportsReasoningEffort: false}
-    models: [{id: qwen3.5-9b-code, contextWindow: 65536}]
+    models: [{id: qwen3.5-9b-q4km-64k-ollama, contextWindow: 65536}]
 ```
 
 ## API

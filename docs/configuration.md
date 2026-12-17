@@ -54,11 +54,11 @@ forwards requests to it. Use it for engines that run on the Windows host while t
 a newer `llama-server`.
 
 ```powershell
-scripts\engines.ps1 start qwen4-35b-a3b-compact    # Strata, Qwen4-35B-A3B Compact (port 8080)
-scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-strata     # Strata, UD-IQ3_XXS GGUF (port 8080)
-scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp   # llama.cpp, the same GGUF and settings (port 8793)
-scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-strata      # the same two for UD-IQ4_XS (QWEN4_GGUF_IQ4XS)
-scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-llamacpp
+scripts\engines.ps1 start qwen4-35b-a3b-compact-32k-strata    # Strata, Qwen4-35B-A3B Compact (port 8080)
+scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-strata     # Strata, UD-IQ3_XXS GGUF (port 8080)
+scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-llamacpp   # llama.cpp, the same GGUF and settings (port 8793)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-strata      # the same two for UD-IQ4_XS (QWEN4_GGUF_IQ4XS)
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-llamacpp
 scripts\engines.ps1 stop                           # before using an Ollama profile again
 ```
 
@@ -75,12 +75,12 @@ GPU memory; neither Strata nor llama.cpp loads them.
 
 - Ollama profiles use the Ollama tag shown in the UI.
 - llama.cpp profiles load GGUF files directly. Most are the blobs of Ollama tags (`gemma4:26b-a4b-it-qat`, `gpt-oss:20b`, `qwen3.6:35b-a3b`, `qwen3:14b`, `qwen3:0.6b` as a draft model). Muse is an Unsloth UD-IQ2_XXS GGUF.
-- `gemma4-12b-qat-mtp` is a local Ollama model: Gemma 4 12B QAT weights plus Gemma's MTP draft model.
+- `gemma4-12b-qat-mtp-8k-ollama` is a local Ollama model: Gemma 4 12B QAT weights plus Gemma's MTP draft model.
 
 ## What changes the speed
 
 - **Free GPU memory.** Desktop apps use it too, and a pinned embedding model takes ~0.6 GB. A model that no longer fits spills into shared memory and gets 5–10× slower without any error.
-- **Free system RAM**, for GPU+CPU models: `qwen3.6-35b-moe` keeps ~14 GB of experts in RAM.
+- **Free system RAM**, for GPU+CPU models: `qwen3.6-35b-a3b-q4km-8k-llamacpp` keeps ~14 GB of experts in RAM.
 - **Context size.** More context needs more GPU memory: MoE profiles need more expert layers on the CPU (`-ncmoe`), dense models may spill.
 - **Language.** A draft model speeds up English code but can slow Chinese down.
 - **Thinking.** Reasoning tokens come before the answer; with a low `max_tokens` a thinking model can return nothing.
