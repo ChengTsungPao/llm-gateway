@@ -6,11 +6,11 @@ gateway only forwards requests to them (docs/configuration.md, "External engines
 engine runs at a time: `start` stops the other one first. Before loading an Ollama profile in
 the gateway, run `stop`, or the two share the 12 GB GPU and the second one spills into RAM.
 
-    scripts\engines.ps1 start qwen4-35b-a3b-compact           # Strata, Qwen4-35B-A3B Compact (Strata's own pack)
-    scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-strata     # Strata,    Qwen4-35B-A3B UD-IQ3_XXS GGUF
-    scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-llamacpp   # llama.cpp, the same GGUF and settings
-    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-strata      # the same two for UD-IQ4_XS
-    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-llamacpp
+    scripts\engines.ps1 start qwen4-35b-a3b-compact-32k-strata           # Strata, Qwen4-35B-A3B Compact (Strata's own pack)
+    scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-strata     # Strata,    Qwen4-35B-A3B UD-IQ3_XXS GGUF
+    scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-llamacpp   # llama.cpp, the same GGUF and settings
+    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-strata      # the same two for UD-IQ4_XS
+    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-llamacpp
     scripts\engines.ps1 stop
     scripts\engines.ps1 status
 
@@ -79,7 +79,7 @@ switch ($Action) {
     }
     'start' {
         switch ($Name) {
-            'qwen4-35b-a3b-compact' {
+            'qwen4-35b-a3b-compact-32k-strata' {
                 Stop-Llama
                 $strata = Setting 'STRATA_CMD'
                 $env:STRATA_DATA_DIR = Setting 'STRATA_DATA_DIR'
@@ -91,9 +91,9 @@ switch ($Action) {
                 Wait-Ready "http://127.0.0.1:$StrataPort" 600
                 "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
             }
-            { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$' } {
+            { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-32k-(strata|llamacpp)$' } {
                 # One Unsloth GGUF, run on either engine with the same settings: 32K, one request, no MTP, no vision.
-                $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
+                $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-32k-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
                 $q = $Ggufs[$Matches[1]]; $engine = $Matches[2]
                 $gguf = Setting $q.Path
                 $ctx = [int](Setting 'QWEN4_CONTEXT' '32768')   # the same on both engines
@@ -126,7 +126,7 @@ switch ($Action) {
                 Wait-Ready "http://127.0.0.1:$LlamaPort" 600 $proc
                 "ready: http://127.0.0.1:$LlamaPort (gateway: http://host.docker.internal:$LlamaPort), log $log"
             }
-            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact or qwen4-35b-a3b-<iq3xxs|iq4xs>-<strata|llamacpp>" }
+            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact-32k-strata or qwen4-35b-a3b-<iq3xxs|iq4xs>-32k-<strata|llamacpp>" }
         }
     }
 }
