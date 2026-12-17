@@ -70,6 +70,14 @@ flowchart LR
 
 Needs [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com), and a CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for llama.cpp profiles.
 
+Engines the profiles run on (each model's tag on the Models page names one):
+
+| Engine | Source | Used by |
+|---|---|---|
+| llama.cpp | [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) | `llama-server` profiles, and every Ollama model: Ollama loads them with llama.cpp's `llama-server` |
+| Ollama | [ollama/ollama](https://github.com/ollama/ollama) | The app that downloads and serves the Ollama models; not an engine of its own here |
+| Strata | [Niko1221/Strata](https://github.com/Niko1221/Strata) | `external` profiles for Qwen4 (Strata runs on the Windows host; see [configuration](docs/configuration.md)) |
+
 ```bash
 cp .env.example .env                 # this machine: model folders, binaries, API key
 cp config.example.json config.json   # model profiles; refers to .env as ${NAME}
