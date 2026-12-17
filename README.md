@@ -103,24 +103,34 @@ All settings: [docs/configuration.md](docs/configuration.md).
 Speeds are tokens/s through the gateway (`scripts/measure.py`) on a Chinese chat prompt and an English
 coding prompt. **Agent** = offered in the Agent menu (see below).
 
-| Model | Context | Runs on | Chinese | English | Agent |
-|---|---|---|---:|---:|:---:|
-| Gemma 4 12B QAT + MTP | 8K | GPU | 46.1 | **74.4** | — |
-| Gemma 4 12B (MTP) | 4K | GPU | 49.7 | 72.9 | — |
-| Gemma 4 12B QAT | 32K | GPU | 40.4 | 40.4 | ✓ |
-| Gemma 4 26B-A4B QAT | 8K / 32K | GPU+CPU | 45.1 / 24.0 | 45.0 / 32.4 | not evaluated |
-| gpt-oss 20B (Ollama / llama.cpp) | 8K | GPU+CPU | 45–49 | 45–49 | — |
-| Llama 3.1 8B | 8K / 32K | GPU | **61.8** | 62.4 | — |
-| Mistral Nemo 12B | 8K / 32K | GPU | 44.8 | 44.7 | — |
-| Muse Glimmer 30B (2-bit) | 8K | GPU | 22.0 | 22.1 | — |
-| Qwen3 8B | 8K / 32K | GPU | 58.5 | 58.4 | ✓ (32K) |
-| Qwen3 14B (/ + 0.6B draft) | 8K | GPU | 34.0 / 24.6 | 33.9 / 47.2 | — |
-| Qwen3.5 9B | 8K / 32K / 64K | GPU | 50.0 | 49.9 | ✓ (32K, 64K) |
-| Qwen3.6 35B-A3B | 8K / 32K | GPU+CPU | 30.5 / 13.6 | 20.1 / 14.0 | not evaluated |
+| Model | Context | Engine | Runs on | Chinese | English | Agent |
+|---|---|---|---|---:|---:|:---:|
+| **30B and up** | | | | | | |
+| Qwen4 35B-A3B UD-IQ4_XS | 32K | Strata / llama.cpp | GPU+CPU | 61.7 / 33.8 | 61.2 / 34.0 | not evaluated |
+| Qwen4 35B-A3B UD-IQ3_XXS | 32K | Strata / llama.cpp | GPU+CPU | 62.9 / 23.7 | 64.9 / 24.2 | not evaluated |
+| Qwen4 35B-A3B Compact | 32K | Strata | GPU+CPU | 47.6 | 65.2 | not evaluated |
+| Qwen3.6 35B-A3B | 8K / 32K | llama.cpp | GPU+CPU | 30.5 / 13.6 | 20.1 / 14.0 | not evaluated |
+| Muse Glimmer 30B (2-bit) | 8K | llama.cpp | GPU | 22.0 | 22.1 | — |
+| **14–29B** | | | | | | |
+| Qwen3 14B (/ + 0.6B draft) | 8K | llama.cpp (Ollama) / llama.cpp | GPU | 34.0 / 24.6 | 33.9 / 47.2 | — |
+| Gemma 4 26B-A4B QAT | 8K / 32K | llama.cpp | GPU+CPU | 45.1 / 24.0 | 45.0 / 32.4 | not evaluated |
+| gpt-oss 20B (/ MoE offload) | 8K | llama.cpp (Ollama) / llama.cpp | GPU+CPU | 45.4 / 48.9 | 45.2 / 48.9 | — |
+| **10–13B** | | | | | | |
+| Gemma 4 12B QAT + MTP | 8K | llama.cpp (Ollama) | GPU | 46.1 | **74.4** | — |
+| Gemma 4 12B (MTP) | 4K | llama.cpp (Ollama) | GPU | 49.7 | 72.9 | — |
+| Gemma 4 12B QAT | 32K | llama.cpp (Ollama) | GPU | 40.4 | 40.4 | ✓ |
+| Mistral Nemo 12B | 8K / 32K | llama.cpp (Ollama) | GPU | 44.8 / 20.2 | 44.7 / 20.3 | — |
+| **Under 10B** | | | | | | |
+| Qwen3.5 9B | 8K / 32K / 64K | llama.cpp (Ollama) | GPU | 50.0 / 49.8 / 50.9 | 49.9 / 50.3 / 51.2 | ✓ (32K, 64K) |
+| Qwen3 8B | 8K / 32K | llama.cpp (Ollama) | GPU | 58.5 / 58.3 | 58.4 / 58.3 | ✓ (32K) |
+| Llama 3.1 8B | 8K / 32K | llama.cpp (Ollama) | GPU | 61.8 / **63.4** | 62.4 / 63.4 | — |
 
+Sections and order match the Models page: by size, then Qwen, Gemma and others, newer first.
 Where profiles share weights, the 8K one is for fast chat and the larger one for agents (64K for
-Claude Code / Codex). Larger contexts cost speed only on GPU+CPU models, whose extra context pushes
-more expert layers to the CPU. Per-profile details (quantization, launch flags) are on the Models page.
+Claude Code / Codex). Larger contexts mostly cost speed on GPU+CPU models, whose extra context pushes
+more expert layers to the CPU; Mistral Nemo 12B also drops at 32K. The two Qwen4 UD-IQ rows list the
+same weights on Strata and on llama.cpp. "llama.cpp (Ollama)" means an Ollama model, which Ollama runs
+with llama.cpp. Per-profile details (quantization, launch flags) are on the Models page.
 
 ### How agent models are chosen
 
