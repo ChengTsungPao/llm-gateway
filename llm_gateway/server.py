@@ -33,6 +33,7 @@ from .jobs import PRIORITIES, JobConflict, JobNotFound, JobQueue
 from .manager import ModelBusy, ModelManager
 from .protocols import anthropic, responses
 from .protocols.stream import events as stream_events
+from .speed import SpeedLog
 from .protocols.stream import prompt_size, sse, with_heartbeat
 
 # uvicorn's own logger, so these lines appear in the gateway log next to the request lines
@@ -66,6 +67,7 @@ def _system_info() -> dict:
 def create_app(cfg: Config) -> FastAPI:
     client = httpx.AsyncClient()
     manager = ModelManager(cfg, lambda profile: make_backend(profile, cfg, client))
+    speed = manager.speed = SpeedLog(cfg.jobs.db)   # generation speed of every reply, for the Models page
     compactor = Compactor()
     gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
     # The agent calls this same server's /v1 API, like any other client would.
@@ -157,6 +159,11 @@ def create_app(cfg: Config) -> FastAPI:
                     item["title"] = titles[key]
         return {**snap, "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
+
+    @app.get("/api/speed", dependencies=[Depends(require_key)])
+    async def speed_summary(days: float = 7):
+        """Per model: decode tok/s of real replies in the last `days` (0 = everything recorded)."""
+        return await asyncio.to_thread(speed.summary, days or None)
 
     @app.get("/api/profiles", dependencies=[Depends(require_key)])
     async def profiles():

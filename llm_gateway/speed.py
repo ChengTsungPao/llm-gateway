@@ -1,0 +1,133 @@
+"""Generation speed of real requests: one row per reply, summed up per model for the Models page.
+
+Every reply that passes through a backend is recorded with the engine's own timings (llama.cpp and Strata
+send `timings`; the Ollama backend fills in the same fields). Stored in jobs.db, table `request_speed`;
+rows older than KEEP_DAYS are deleted.
+"""
+
+import json
+import math
+import sqlite3
+import statistics
+import threading
+import time
+from pathlib import Path
+from typing import AsyncIterator
+
+KEEP_DAYS = 90
+MIN_TOKENS = 50          # shorter replies are counted but left out of the statistics: their speed is mostly start-up
+HIST_STEP = 5            # tok/s per histogram bar
+MAX_POINTS = 500         # newest points per model sent for the over-time chart
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS request_speed (at REAL NOT NULL, model TEXT NOT NULL, source TEXT,
+                                          prompt_tokens INTEGER, output_tokens INTEGER,
+                                          decode_tps REAL, prompt_tps REAL, prompt_ms REAL);
+CREATE INDEX IF NOT EXISTS request_speed_at ON request_speed (at);
+"""
+
+
+def _num(v) -> float | None:
+    return float(v) if isinstance(v, (int, float)) and math.isfinite(v) and v > 0 else None
+
+
+def _percentile(sorted_vals: list[float], q: float) -> float:
+    """Linear interpolation between the closest ranks, like numpy's default."""
+    pos = (len(sorted_vals) - 1) * q
+    lo, hi = math.floor(pos), math.ceil(pos)
+    return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
+
+
+class SpeedLog:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self._lock = threading.Lock()
+        with self._lock:
+            self._db.executescript(SCHEMA)
+            self._db.execute("DELETE FROM request_speed WHERE at < ?", (time.time() - KEEP_DAYS * 86400,))
+
+    def record(self, model: str, source: str, reply: dict) -> None:
+        """reply: a chat.completion or its last stream chunk (the one with `timings` / `usage`)."""
+        t = reply.get("timings") or {}
+        u = reply.get("usage") or {}
+        decode = _num(t.get("predicted_per_second"))
+        if decode is None:
+            return
+        out = t.get("predicted_n") or u.get("completion_tokens")
+        with self._lock:
+            self._db.execute("INSERT INTO request_speed VALUES (?,?,?,?,?,?,?,?)",
+                             (time.time(), model, source, t.get("prompt_n") or u.get("prompt_tokens"), out,
+                              decode, _num(t.get("prompt_per_second")), _num(t.get("prompt_ms"))))
+
+    def summary(self, days: float | None) -> dict:
+        since = time.time() - days * 86400 if days else 0
+        with self._lock:
+            rows = self._db.execute("SELECT at, model, output_tokens, decode_tps, prompt_tps, prompt_ms "
+                                    "FROM request_speed WHERE at >= ? ORDER BY at", (since,)).fetchall()
+        by_model: dict[str, list] = {}
+        for r in rows:
+            by_model.setdefault(r[1], []).append(r)
+        models = {}
+        for model, rs in by_model.items():
+            used = [r for r in rs if (r[2] or 0) >= MIN_TOKENS]
+            speeds = sorted(r[3] for r in used)
+            m = {"requests": len(rs), "n": len(speeds)}
+            if speeds:
+                m |= {"mean": round(statistics.fmean(speeds), 1), "median": round(_percentile(speeds, 0.5), 1),
+                      "p10": round(_percentile(speeds, 0.1), 1), "p90": round(_percentile(speeds, 0.9), 1),
+                      "min": round(speeds[0], 1), "max": round(speeds[-1], 1),
+                      "std": round(statistics.stdev(speeds), 1) if len(speeds) > 1 else None}
+                bins: dict[int, int] = {}
+                for s in speeds:
+                    b = int(s // HIST_STEP) * HIST_STEP
+                    bins[b] = bins.get(b, 0) + 1
+                m["histogram"] = {"step": HIST_STEP, "bins": [[b, bins[b]] for b in sorted(bins)]}
+                m["points"] = [[round(r[0]), round(r[3], 1)] for r in used[-MAX_POINTS:]]
+                prompt = sorted(r[4] for r in used if r[4])
+                ttft = sorted(r[5] for r in used if r[5])
+                if prompt:
+                    m["prompt_tps_median"] = round(_percentile(prompt, 0.5))
+                if ttft:
+                    m["prompt_ms_median"] = round(_percentile(ttft, 0.5))
+            models[model] = m
+        return {"days": days, "since": since, "min_tokens": MIN_TOKENS, "models": models}
+
+
+def last_timings(tail: bytes) -> dict | None:
+    """The last SSE `data:` event in tail that carries timings or usage (the stream's final chunk)."""
+    for line in reversed(tail.split(b"\n")):
+        line = line.strip()
+        if not line.startswith(b"data:") or (b'"timings"' not in line and b'"usage"' not in line):
+            continue
+        try:
+            return json.loads(line[5:])
+        except ValueError:
+            return None
+    return None
+
+
+class Timed:
+    """A backend whose replies are recorded in a SpeedLog; everything else passes through."""
+
+    TAIL = 16384   # bytes of a stream kept to find its final chunk
+
+    def __init__(self, backend, log: SpeedLog, model: str, source: str):
+        self._backend, self._log, self._model, self._source = backend, log, model, source
+
+    def __getattr__(self, name):
+        return getattr(self._backend, name)
+
+    async def chat(self, body: dict) -> dict:
+        d = await self._backend.chat(body)
+        self._log.record(self._model, self._source, d)
+        return d
+
+    async def chat_stream(self, body: dict) -> AsyncIterator[bytes]:
+        tail = b""
+        async for piece in self._backend.chat_stream(body):
+            tail = (tail + piece)[-self.TAIL:]
+            yield piece
+        final = last_timings(tail)
+        if final:
+            self._log.record(self._model, self._source, final)

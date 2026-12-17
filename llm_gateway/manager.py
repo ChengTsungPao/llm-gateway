@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 
 from .backends import Backend, BackendError
 from .config import Config, Profile
+from .speed import Timed
 
 PRIORITY = {"chat": 0, "agent": 1, "api": 2, "admin": 3}
 
@@ -78,6 +79,7 @@ class ModelManager:
         self._seq = itertools.count()
         self.backend: Backend | None = None
         self.active_id: str | None = None
+        self.speed = None   # a speed.SpeedLog: every reply's timings are recorded there
         self.status = "idle"          # idle | loading | ready | error
         self.loading_id: str | None = None
         self.error: str | None = None
@@ -209,7 +211,7 @@ class ModelManager:
             backend = await self._load(profile)
             if lease:
                 self._leases[lease] = Lease(lease, self.active_id)
-            yield backend
+            yield Timed(backend, self.speed, profile.id, source) if self.speed else backend
         finally:
             async with self._cond:
                 self._running = None

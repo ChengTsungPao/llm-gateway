@@ -122,7 +122,10 @@
         </details>
       </div>
       <div class="page-head">
-        <h1>Models</h1>
+        <div class="models-title"><h1>Models</h1>
+          <label class="model-select" title="Which requests the Real use rows count"><span class="sr">Real use over</span><select id="speedDays">
+            <option value="1" data-short="Real use: 1 day">1 day</option><option value="7" data-short="Real use: 7 days">7 days</option>
+            <option value="30" data-short="Real use: 30 days">30 days</option><option value="0" data-short="Real use: all">Everything recorded</option></select></label></div>
         <p class="naming">Model IDs read <code>&lt;model&gt;-&lt;quant&gt;-&lt;context&gt;-&lt;engine&gt;</code>, e.g.
           <code>qwen4-35b-a3b-iq3xxs-32k-strata</code> = Qwen4 35B-A3B, UD-IQ3_XXS weights, 32K context, on Strata.</p>
       </div>

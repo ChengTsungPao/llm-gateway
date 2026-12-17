@@ -303,8 +303,54 @@ $("#unloadBtn").addEventListener("click", async () => {
 });
 
 // ── models page ───────────────────────────────────────────────────────────
+// ── real-request speed (/api/speed): mean ± std per model, a histogram and the speed over time ──
+const SPEED_MAX = 80;            // tok/s at the right end of every speed bar and chart
+let speedData = null, speedAt = 0, speedLoading = false;
+async function loadSpeed(force) {
+  if (speedLoading || (!force && Date.now() - speedAt < 60000)) return;
+  speedLoading = true;
+  try {
+    speedData = await api(`/api/speed?days=${$("#speedDays").value}`);
+    speedAt = Date.now();
+    renderModels();
+  } catch { /* keep the last numbers; the status poll reports a dead gateway */ } finally { speedLoading = false; }
+}
+const pct = (v) => Math.max(0, Math.min(100, v / SPEED_MAX * 100));
+function realUseBar(s) {
+  if (!s) return "";
+  if (s.n < 5) return `<div class="speed real"><span class="lbl">Real use</span><span class="note">${s.n ? `n=${s.n}, not enough data` : `${s.requests} short repl${s.requests === 1 ? "y" : "ies"} only`}</span></div>`;
+  const lo = s.std ? s.mean - s.std : s.mean, hi = s.std ? s.mean + s.std : s.mean;
+  return `<div class="speed real" title="Mean of ${s.n} replies of ${speedData.min_tokens}+ tokens; the light band is ± one standard deviation">
+    <span class="lbl">Real use</span><span class="track"><span class="fill${s.mean < 30 ? " slow" : ""}" style="width:${pct(s.mean)}%"></span>
+    <span class="band" style="left:${pct(lo)}%;width:${pct(hi) - pct(lo)}%"></span><span class="goal"></span></span>
+    <span class="val">${s.mean}${s.std != null ? ` ± ${s.std}` : ""} tok/s</span></div>`;
+}
+function speedCharts(s) {
+  const W = 300, H = 80, x = (v) => (Math.min(v, SPEED_MAX) / SPEED_MAX * W).toFixed(1);
+  const ticks = [0, 20, 40, 60, 80].map((t) => `<text x="${x(t)}" y="${H + 12}" text-anchor="middle">${t}</text>`).join("");
+  const top = Math.max(...s.histogram.bins.map(([, n]) => n));
+  const bars = s.histogram.bins.map(([b, n]) => { const h = n / top * (H - 4);
+    return `<rect x="${x(b)}" y="${(H - h).toFixed(1)}" width="${Math.max(1, x(s.histogram.step) - 1)}" height="${h.toFixed(1)}"><title>${b}–${b + s.histogram.step} tok/s: ${n}</title></rect>`; }).join("");
+  const hist = `<svg class="chart" viewBox="-10 -2 ${W + 20} ${H + 16}" role="img" aria-label="Histogram of reply speeds">
+    ${bars}<line class="mean" x1="${x(s.mean)}" x2="${x(s.mean)}" y1="0" y2="${H}"/><line class="axis" x1="0" x2="${W}" y1="${H}" y2="${H}"/>${ticks}</svg>`;
+  const t0 = speedData.since || s.points[0][0], t1 = Date.now() / 1000, span = Math.max(1, t1 - t0);
+  const y = (v) => (H - Math.min(v, SPEED_MAX) / SPEED_MAX * H).toFixed(1);
+  const dots = s.points.map(([t, v]) => `<circle cx="${((t - t0) / span * W).toFixed(1)}" cy="${y(v)}" r="1.8"><title>${new Date(t * 1000).toLocaleString()}: ${v} tok/s</title></circle>`).join("");
+  const yticks = [0, 40, 80].map((t) => `<text x="-4" y="${(+y(t) + 3).toFixed(1)}" text-anchor="end">${t}</text>`).join("");
+  const scatter = `<svg class="chart" viewBox="-22 -4 ${W + 24} ${H + 18}" role="img" aria-label="Reply speed over time">
+    <line class="goal" x1="0" x2="${W}" y1="${y(30)}" y2="${y(30)}"/><line class="axis" x1="0" x2="${W}" y1="${H}" y2="${H}"/>${dots}${yticks}
+    <text x="0" y="${H + 13}">${new Date(t0 * 1000).toLocaleDateString()}</text><text x="${W}" y="${H + 13}" text-anchor="end">now</text></svg>`;
+  const nums = [["Mean", s.mean], ["Std dev", s.std ?? "—"], ["Median", s.median], ["p10 / p90", `${s.p10} / ${s.p90}`],
+    ["Min / max", `${s.min} / ${s.max}`], ["Replies", `${s.n} of ${s.requests} (${speedData.min_tokens}+ tokens)`],
+    ["Prompt reading", s.prompt_tps_median ? `${s.prompt_tps_median} tok/s median` : "—"],
+    ["First token", s.prompt_ms_median ? `${(s.prompt_ms_median / 1000).toFixed(2)} s median` : "—"]];
+  return `<div class="charts"><figure>${hist}<figcaption>Replies by speed (tok/s)</figcaption></figure>
+    <figure>${scatter}<figcaption>Speed over time; dashed line 30 tok/s</figcaption></figure></div>
+    <dl>${nums.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join("")}</dl>`;
+}
 function renderModels() {
   const list = $("#modelList");
+  loadSpeed();
   const ranked = byRank(profiles);
   list.innerHTML = ranked.map((p, i) => {
     const sec = sizeSection(p);
@@ -334,7 +380,9 @@ function renderModels() {
       <div class="facts"><span>context <b>${fmtCtx(p.context)}</b>${p.max_context ? ` / max ${fmtCtx(p.max_context)}` : ""}</span>
         ${quant}${p.size_gb ? `<span>Size <b>${p.size_gb} GB</b></span>` : ""}</div>
       <div class="act">${btn}</div>
-      ${bar("Chinese", p.speed_zh_tps)}${bar("English code", p.speed_tps)}
+      ${bar("Chinese", p.speed_zh_tps)}${bar("English code", p.speed_tps)}${realUseBar(speedData?.models[p.id])}
+      ${speedData?.models[p.id]?.n >= 5 ? `<details class="more" data-id="speed:${esc(p.id)}"${openDetails.has("speed:" + p.id) ? " open" : ""}><summary>Real use: ${speedData.days ? `last ${speedData.days} day${speedData.days === 1 ? "" : "s"}` : "everything recorded"}, n=${speedData.models[p.id].n}</summary>
+        ${speedCharts(speedData.models[p.id])}</details>` : ""}
       ${details.length ? `<details class="more" data-id="${esc(p.id)}"${openDetails.has(p.id) ? " open" : ""}><summary>Details</summary>
         <dl>${details.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join("")}</dl></details>` : ""}
     </article>`;
@@ -712,6 +760,9 @@ async function init() {
   renderChatHead(); renderStatus(); renderConvs(); renderMessages(); renderApi();
 }
 enhanceSelect($("#chatModel"), "Model");
+$("#speedDays").value = store.get("speedDays", "7");
+enhanceSelect($("#speedDays"), "Real use over");
+$("#speedDays").addEventListener("change", () => { store.set("speedDays", $("#speedDays").value); loadSpeed(true); });
 enhanceSelect($("#chatEngine"), "Engine");
 enhanceSelect($("#apiModel"), "Model");
 enhanceSelect($("#apiEngine"), "Engine");
