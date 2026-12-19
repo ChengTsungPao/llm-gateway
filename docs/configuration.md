@@ -59,6 +59,7 @@ scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-strata     # Strata, UD-IQ3_X
 scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-llamacpp   # llama.cpp, the same GGUF and settings (port 8793)
 scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-strata      # the same two for UD-IQ4_XS (QWEN4_GGUF_IQ4XS)
 scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-llamacpp
+scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-128k-strata     # 64k, 128k, 256k: the same Strata profile, longer context
 scripts\engines.ps1 stop                           # before using an Ollama profile again
 ```
 
