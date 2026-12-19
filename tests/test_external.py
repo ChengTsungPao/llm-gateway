@@ -106,3 +106,15 @@ async def test_external_load_refuses_an_engine_serving_another_quant(tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(other)) as client:
         with pytest.raises(BackendError, match=r"serving qwen4-35b-a3b-ud-iq3_xxs, not qwen4-35b-a3b-ud-iq4_xs.*start qwen4-iq4"):
             await ExternalBackend(cfg.profiles[0], cfg, client).load()
+
+
+async def test_external_load_refuses_an_engine_started_with_a_shorter_context(tmp_path):
+    cfg = cfg_for(tmp_path, [dict(STRATA, id="qwen4-128k", context=131072), dict(STRATA, id="qwen4-32k")])
+
+    def short(req):
+        return httpx.Response(200, json={"data": [{"id": "qwen4-35b-a3b", "context_length": 32768}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(short)) as client:
+        with pytest.raises(BackendError, match=r"32768-token context, not 131072.*start qwen4-128k"):
+            await ExternalBackend(cfg.profiles[0], cfg, client).load()
+        await ExternalBackend(cfg.profiles[1], cfg, client).load()   # the profile it was started for loads

@@ -124,7 +124,7 @@ Model IDs read `<model>-<quant>-<context>-<engine>`, e.g. `qwen4-35b-a3b-iq3xxs-
 |---|---|
 | model | family and size: `qwen4-35b-a3b`, `gemma4-12b`, `llama3.1-8b` |
 | quant | `q4km` (Q4_K_M), `q40` (Q4_0), `qat` (Gemma QAT Q4_0), `mxfp4`, `iq4xs` / `iq3xxs` / `iq2xxs` (Unsloth UD), `compact` (Strata's own pack) |
-| context | `4k`, `8k`, `32k`, `64k` |
+| context | `4k`, `8k`, `32k`, `64k`, `128k`, `256k` |
 | engine | `strata`, `llamacpp` (llama-server), or `ollama` (an Ollama model; Ollama runs it with llama.cpp) |
 
 Extras such as `mtp` or `draft` (speculative decoding) sit before the context:

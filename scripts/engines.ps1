@@ -11,6 +11,7 @@ the gateway, run `stop`, or the two share the 12 GB GPU and the second one spill
     scripts\engines.ps1 start qwen4-35b-a3b-iq3xxs-32k-llamacpp   # llama.cpp, the same GGUF and settings
     scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-strata      # the same two for UD-IQ4_XS
     scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-32k-llamacpp
+    scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-128k-strata     # 64k, 128k and 256k work the same way
     scripts\engines.ps1 stop
     scripts\engines.ps1 status
 
@@ -91,19 +92,19 @@ switch ($Action) {
                 Wait-Ready "http://127.0.0.1:$StrataPort" 600
                 "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
             }
-            { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-32k-(strata|llamacpp)$' } {
-                # One Unsloth GGUF, run on either engine with the same settings: 32K, one request, no MTP, no vision.
-                $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-32k-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
-                # Strata keeps 8 GiB of RAM free by default and reads the other experts from the SSD; 3 GiB lets ~5 GiB more experts stay in RAM (2026-12-20).
-                $q = $Ggufs[$Matches[1]]; $engine = $Matches[2]
+            { $_ -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(32|64|128|256)k-(strata|llamacpp)$' } {
+                # One Unsloth GGUF, run on either engine with the same settings: one request, no MTP, no vision; the context comes from the name.
+                $null = $Name -match '^qwen4-35b-a3b-(iq3xxs|iq4xs)-(32|64|128|256)k-(strata|llamacpp)$'   # a switch condition's $Matches does not reach this block
+                # Strata keeps 8 GiB of RAM free by default and reads the other experts from the SSD; with 1 GiB they all fit in RAM on this 32 GB PC (2026-12-20).
+                $q = $Ggufs[$Matches[1]]; $engine = $Matches[3]
                 $gguf = Setting $q.Path
-                $ctx = [int](Setting 'QWEN4_CONTEXT' '32768')   # the same on both engines
+                $ctx = [int](Setting 'QWEN4_CONTEXT' ([string]([int]$Matches[2] * 1024)))   # from the profile name; the same on both engines
                 if ($engine -eq 'strata') {
                     Stop-Llama
                     $strata = Setting 'STRATA_CMD'
                     $env:STRATA_DATA_DIR = Setting 'STRATA_DATA_DIR'
                     $env:STRATA_ALLOWED_HOSTS = 'host.docker.internal'
-                    & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model $($q.Strata) --model-path `"$(Split-Path $gguf)`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context $($ctx / 1024)k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --set STRATA_RESIDENT_HEADROOM_GIB=3 --restart --no-tui --yes"
+                    & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model $($q.Strata) --model-path `"$(Split-Path $gguf)`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context $($ctx / 1024)k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --set STRATA_RESIDENT_HEADROOM_GIB=1 --restart --no-tui --yes"
                     if ($LASTEXITCODE -ne 0) { throw "strata launch failed ($LASTEXITCODE)" }
                     Wait-Ready "http://127.0.0.1:$StrataPort" 1200
                     "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
@@ -127,7 +128,7 @@ switch ($Action) {
                 Wait-Ready "http://127.0.0.1:$LlamaPort" 600 $proc
                 "ready: http://127.0.0.1:$LlamaPort (gateway: http://host.docker.internal:$LlamaPort), log $log"
             }
-            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact-32k-strata or qwen4-35b-a3b-<iq3xxs|iq4xs>-32k-<strata|llamacpp>" }
+            default { throw "unknown profile '$Name'; use qwen4-35b-a3b-compact-32k-strata or qwen4-35b-a3b-<iq3xxs|iq4xs>-<32|64|128|256>k-<strata|llamacpp>" }
         }
     }
 }

@@ -424,9 +424,15 @@ class ExternalBackend(LlamaCppBackend):
         if r.status_code != 200:
             raise BackendError(f"{self.label} at {self.url} answered {r.status_code}: {r.text[:300]}")
         # Several profiles share one engine port; make sure it serves this profile's model, not another quant
-        served = [m.get("id") for m in (r.json().get("data") or [])]
+        data = r.json().get("data") or []
+        served = [m.get("id") for m in data]
         if self.profile.model and served and self.profile.model not in served:
             raise BackendError(f"{self.label} at {self.url} is serving {', '.join(map(str, served))}, not {self.profile.model}; "
+                               f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
+        # Profiles that differ only in context share the model id; the engine reports the context it was started with
+        ctx = next((m.get("context_length") for m in data if m.get("id") == self.profile.model), None)
+        if isinstance(ctx, int) and ctx < self.profile.context:
+            raise BackendError(f"{self.label} at {self.url} was started with a {ctx}-token context, not {self.profile.context}; "
                                f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
         await evict_ollama(self.client, self.cfg, keep=None, required=False)
 
