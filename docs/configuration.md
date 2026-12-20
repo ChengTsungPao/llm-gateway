@@ -69,6 +69,16 @@ spills into system RAM. Strata refuses requests addressed to `host.docker.intern
 protection); the script allows that name with `STRATA_ALLOWED_HOSTS` and Strata still listens on
 127.0.0.1 only.
 
+- **One model id, many contexts.** The 32K–256K Strata profiles of one GGUF share Strata's model id, so
+  the gateway also checks the context Strata was started with and refuses a profile when it is shorter;
+  run that profile's `start` command to restart Strata with the right one.
+- **Stop Strata with the script** (`engines.ps1 stop`, which runs `strata launch --stop`). Stopping only
+  the engine process lets Strata's manager start a new 32K engine, which then shares the GPU with the next one.
+- **The first request after a start is slow:** Strata's expert cache is empty (12.9 instead of 59 tok/s
+  until one full answer has warmed it up). `scripts/measure.py` warms up with a full answer for this reason.
+- **Memory limits.** The script starts Strata with RAM and VRAM budgets; 128K with no limits froze
+  a 32 GB PC. It also passes `--cache-ram 0` to `llama-server`, whose default keeps 8 GB of RAM for a prompt cache.
+
 `Qwen/Qwen4-35B-A3B-FP8` has no profile: FP8 safetensors need an engine such as vLLM and about 35 GB of
 GPU memory; neither Strata nor llama.cpp loads them.
 
@@ -82,17 +92,25 @@ GPU memory; neither Strata nor llama.cpp loads them.
 
 - **Free GPU memory.** Desktop apps use it too, and a pinned embedding model takes ~0.6 GB. A model that no longer fits spills into shared memory and gets 5–10× slower without any error.
 - **Free system RAM**, for GPU+CPU models: `qwen3.6-35b-a3b-q4km-8k-llamacpp` keeps ~14 GB of experts in RAM.
+- **Strata's RAM headroom.** Strata keeps 8 GiB of RAM free by default and reads the experts that do not fit
+  from the SSD: on a 32 GB PC the 32K IQ4_XS profile then ran at 26.6 tok/s. `engines.ps1` sets
+  `STRATA_RESIDENT_HEADROOM_GIB=1`, so every expert that is not on the GPU stays in RAM (about 67 tok/s).
+  A longer context needs more RAM for the KV cache, and at 256K some experts go back to the SSD.
 - **Context size.** More context needs more GPU memory: MoE profiles need more expert layers on the CPU (`-ncmoe`), dense models may spill.
 - **Language.** A draft model speeds up English code but can slow Chinese down.
 - **Thinking.** Reasoning tokens come before the answer; with a low `max_tokens` a thinking model can return nothing.
 - **Disk.** Models on a HDD load in seconds when still in the OS file cache, minutes when not.
 
-Test machine: RTX 3060 12 GB (driver 591.59), Core i5-11400, 32 GB RAM, models on a HDD, Windows 11,
-Ollama 0.34.2, llama.cpp build 11756 (CUDA).
+Test machine: RTX 3060 12 GB (driver 591.59), Core i5-11400, 32 GB DDR4 RAM, Windows 11. Qwen4 GGUFs and
+Strata's files on an NVMe SSD, Ollama models and the other GGUFs on a HDD. Ollama 0.40.21; Strata 0.2.33
+(engine 0.1.83, CUDA 13); Qwen4 on llama.cpp uses the `llama-server` bundled with Ollama, the other
+llama.cpp profiles build 11756 (CUDA), which predates Qwen4 support.
 
 ## Troubleshooting
 
 - **A model is suddenly several times slower.** Something else holds GPU memory and the model spilled. Check `nvidia-smi` for GPU-heavy apps or leftover `llama-server` processes (the gateway refuses to start one while an old one holds its port).
+- **A Qwen4 profile is refused** with "is serving …, not …" or "was started with a …-token context": the engine runs another
+  GGUF or a shorter context. Run the `scripts\engines.ps1 start <profile id>` that the message names.
 - **Empty answer.** A thinking model spent `max_tokens` on reasoning: raise it or send `"think": false`.
 - **Ollama fails to load a model with a draft (MTP).** Not enough GPU memory for the draft: lower the profile's `context`.
 - **Agent pods: `git clone` times out.** The mounted Windows folder is slow for many small files; the agent is told to clone big repositories into `/tmp` ([details](agent.md#pods-agentsandbox-k8s)).
