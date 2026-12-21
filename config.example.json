@@ -42,8 +42,8 @@
     "backoff_base_s": 30,
     "backoff_cap_s": 900,
     "timeout_s": 900,
-    "omp_grace_s": 120,
-    "omp_max_defer_s": 600
+    "omp_grace_s": 600,
+    "omp_max_defer_s": 1800
   },
   "profiles": [
     {

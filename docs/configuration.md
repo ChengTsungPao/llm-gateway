@@ -28,8 +28,8 @@ Not committed either; `config.example.json` is the template.
 | `agent.max_running` | Agent tasks running at the same time (default 1). |
 | `agent.hooks`, `agent.mcp_servers` | Shell hooks and MCP servers for the agent ([examples](agent.md#7-extending-it)). |
 | `jobs.max_attempts`, `backoff_base_s`, `backoff_cap_s`, `timeout_s` | Async job retry/backoff and execution timeout settings ([docs/async-jobs.md](async-jobs.md)). |
-| `jobs.omp_grace_s` | Seconds to keep deferring `normal` / `idle_only` async jobs after an `omp` request finishes (default `120`; `0` disables). |
-| `jobs.omp_max_defer_s` | Maximum seconds an async job may be deferred by OMP protection before running anyway (default `600`). |
+| `jobs.omp_grace_s` | Seconds to keep deferring `normal` / `idle_only` async jobs after an `omp` request finishes (default `600`; `0` disables). |
+| `jobs.omp_max_defer_s` | Maximum seconds an async job may be deferred by OMP protection before running anyway (default `1800`). |
 
 Each entry in `profiles`:
 

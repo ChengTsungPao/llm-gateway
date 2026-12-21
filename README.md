@@ -71,7 +71,7 @@ Docker as `http://host.docker.internal:8080`) serving **Qwen4 35B-A3B UD-IQ4_XS 
 | **Memory budgets** | `--ram-budget-gib 8 --vram-budget-gib 10` | Plus `--set STRATA_RESIDENT_HEADROOM_GIB=1` to keep experts in RAM |
 | **KV Cache (Strata default)** | INT8 quantization · 16K VRAM resident | Overflow KV stays in system RAM |
 | **Request priority** | `chat` (0) → `agent`/`omp` (1) → `api` (2) → `admin` (3) | OMP sends `X-LLM-Gateway-Source: omp` |
-| **OMP session protection** | `omp_grace_s = 120`, `omp_max_defer_s = 600` | Defers `normal`/`idle_only` async jobs (e.g. Memory Hub) to preserve prefix cache; `high` and `chat` are not blocked |
+| **OMP session protection** | `omp_grace_s = 600`, `omp_max_defer_s = 1800` | Defers `normal`/`idle_only` async jobs (e.g. Memory Hub) for 10 min after OMP activity to preserve prefix cache (30 min max defer); `high` and `chat` are not blocked |
 | **OMP thinking default** | `reasoning_effort = "low"` (Strata `qwen4-*`) | Only applied when `reasoning_effort` and `think` are omitted |
 | **Latency & cache metrics** | `GET /api/latency` + `/api/status` | Records queue/prefill/TTFT/visible latency and `cached_tokens` (metadata only) |
 

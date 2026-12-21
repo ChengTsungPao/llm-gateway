@@ -101,7 +101,7 @@ class JobQueue:
     def __init__(self, path: Path, runner: Runner, is_idle: Callable[[], bool], *, max_attempts: int = 5,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, timeout_s: float = 900.0,
                  poll_s: float = 2.0, keep_days: float = 7.0,
-                 protect_omp: Callable[[], bool] | None = None, max_defer_s: float = 600):
+                 protect_omp: Callable[[], bool] | None = None, max_defer_s: float = 1800):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
