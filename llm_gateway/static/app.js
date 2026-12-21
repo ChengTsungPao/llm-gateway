@@ -279,14 +279,14 @@ function renderQueue() {
   const rows = (status.recent_latency || []).map((r) => {
     const hit = r.input_tokens && r.cached_tokens != null ?
       (100 * r.cached_tokens / r.input_tokens).toFixed(1) + "%" : "—";
-    return `<tr title="${esc(r.model)}"><td>${esc(r.source)}</td><td>${seconds(r.queue_ms)}</td>
+    return `<tr title="${esc(r.model)}"><td>${esc(r.source)}</td>
       <td>${seconds(r.prefill_ms)}</td><td>${seconds(r.ttft_ms)}</td><td>${seconds(r.visible_ms)}</td>
       <td>${hit}</td><td>${r.reasoning_tokens ?? "—"}</td></tr>`;
   }).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
     <div class="res-queue latency"><strong>OMP protection · ${state}</strong>
-    ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th><th>Queue</th>
-      <th>Prefill</th><th>TTFT</th><th>Visible</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
+    ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th>
+      <th>Prefill</th><th>TTFT</th><th>Answer</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
       <tbody>${rows}</tbody></table>` : ""}</div>`;
 }
 
