@@ -327,6 +327,9 @@ def create_app(cfg: Config) -> FastAPI:
                     body, info = await fit_context(backend, profile, body)
                     d = await backend.chat(body)
                 jobs.record_success()
+            except asyncio.CancelledError:
+                jobs.record_cancelled()
+                raise
             except ModelBusy as e:
                 jobs.record_failed()
                 raise HTTPException(409, str(e)) from e
@@ -352,18 +355,25 @@ def create_app(cfg: Config) -> FastAPI:
                     yield piece
 
         async def gen():
+            done = False
             try:
                 async for piece in with_heartbeat(answer(), queue_beat(who["request_id"]), every_s=2):
                     yield piece
                 jobs.record_success()
+                done = True
             except (BackendError, ModelBusy) as e:
                 jobs.record_failed()
+                done = True
                 err = {"message": str(e), "code": "model_busy" if isinstance(e, ModelBusy) else "backend_error"}
                 yield f"data: {json.dumps({'error': err}, ensure_ascii=False)}\n\n".encode()
                 yield b"data: [DONE]\n\n"
             except Exception:
                 jobs.record_failed()
+                done = True
                 raise
+            finally:
+                if not done:
+                    jobs.record_cancelled()
 
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -416,6 +426,9 @@ def create_app(cfg: Config) -> FastAPI:
                 res = anthropic.from_chat(await run_chat(profile, chat, who), profile.id, size)
                 jobs.record_success()
                 return res
+            except asyncio.CancelledError:
+                jobs.record_cancelled()
+                raise
             except ModelBusy as e:      # waited too long in the queue; Claude Code retries 529
                 jobs.record_failed()
                 return anthropic_error(529, "overloaded_error", str(e))
@@ -427,19 +440,26 @@ def create_app(cfg: Config) -> FastAPI:
                 raise
 
         async def gen():
-            yield anthropic.message_start(profile.id, size)       # at once, even while the model loads
+            done = False
             try:
+                yield anthropic.message_start(profile.id, size)       # at once, even while the model loads
                 frames = anthropic.stream(stream_events(stream_chat(profile, chat, who)), size)
                 async for frame in with_heartbeat(frames, anthropic.PING):
                     yield frame
                 jobs.record_success()
+                done = True
             except (BackendError, ModelBusy) as e:
                 jobs.record_failed()
+                done = True
                 kind = "overloaded_error" if isinstance(e, ModelBusy) else "api_error"
                 yield sse("error", anthropic.error_body(kind, str(e)))
             except Exception:
                 jobs.record_failed()
+                done = True
                 raise
+            finally:
+                if not done:
+                    jobs.record_cancelled()
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
 
@@ -470,6 +490,9 @@ def create_app(cfg: Config) -> FastAPI:
                 res = responses.from_chat(await run_chat(profile, chat, who), profile.id, kinds, size)
                 jobs.record_success()
                 return res
+            except asyncio.CancelledError:
+                jobs.record_cancelled()
+                raise
             except ModelBusy as e:
                 jobs.record_failed()
                 raise HTTPException(409, str(e)) from e
@@ -483,19 +506,26 @@ def create_app(cfg: Config) -> FastAPI:
         writer = responses.StreamWriter(profile.id, kinds, size)
 
         async def gen():
-            for frame in writer.start():
-                yield frame
+            done = False
             try:
+                for frame in writer.start():
+                    yield frame
                 frames = writer.stream(stream_events(stream_chat(profile, chat, who)))
                 async for frame in with_heartbeat(frames, queue_beat(who["request_id"])):
                     yield frame
                 jobs.record_success()
+                done = True
             except (BackendError, ModelBusy) as e:
                 jobs.record_failed()
+                done = True
                 yield writer.failed(str(e), "model_busy" if isinstance(e, ModelBusy) else "server_error")
             except Exception:
                 jobs.record_failed()
+                done = True
                 raise
+            finally:
+                if not done:
+                    jobs.record_cancelled()
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
 

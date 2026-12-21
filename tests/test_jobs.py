@@ -384,6 +384,38 @@ def test_job_queue_record_methods(tmp_path):
     q.record_failed()
     assert q.stats()["today_failed"] == 1
 
+    q.record_cancelled()
+    assert q.stats()["today_cancelled"] == 1
+
+
+def test_stream_cancellation_counted_as_cancelled(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from llm_gateway import server as srv
+
+    class SlowStreamBackend:
+        async def load(self):
+            pass
+
+        async def unload(self):
+            pass
+
+        async def chat_stream(self, body):
+            yield b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'
+            raise asyncio.CancelledError()
+
+    monkeypatch.setattr(srv, "make_backend", lambda profile, cfg, client: SlowStreamBackend())
+    cfg = {"profiles": [{"id": "a", "name": "A", "backend": "ollama", "model": "a:1b", "context": 4096}]}
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    c = TestClient(srv.create_app(load_config(tmp_path / "config.json")))
+    with c.stream("POST", "/v1/chat/completions",
+                  json={"model": "a", "stream": True, "messages": [{"role": "user", "content": "hi"}]}) as r:
+        for _ in r.iter_lines():
+            pass
+    s = c.get("/v1/jobs/stats").json()
+    assert s["today_requests"] == 1
+    assert s["today_cancelled"] == 1
+    assert s["today_success"] == 0 and s["today_failed"] == 0
+
 
 def test_api_chat_completions_tracked_in_stats(tmp_path):
     c = app_client(tmp_path)
