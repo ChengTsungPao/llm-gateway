@@ -44,7 +44,7 @@
       <a class="btn-link" href="/">← Gateway</a>
     </div>
   </div>
-  <p class="sub" id="summary">Loading recent replies (in-memory ring buffer, up to 100 latest)…</p>
+  <p class="sub" id="summary">Loading recent replies (up to 300 latest, stored locally for 7 days)…</p>
   <div class="card">
     <div class="tbl-wrap">
       <table>
@@ -97,10 +97,10 @@ async function load() {
     document.getElementById("ompState").textContent = `omp protection, ${state}`;
     const list = data.recent || [];
     document.getElementById("summary").textContent =
-      `Showing ${list.length} recent repl${list.length === 1 ? "y" : "ies"} (in-memory, max 100; resets on restart). Updated ${new Date().toLocaleTimeString([], { hour12: false })}.`;
+      `Showing ${list.length} recent repl${list.length === 1 ? "y" : "ies"} (latest 300; stored locally in jobs.db for 7 days). Updated ${new Date().toLocaleTimeString([], { hour12: false })}.`;
     const tbody = document.getElementById("rows");
     if (!list.length) {
-      tbody.innerHTML = `<tr class="empty-row"><td colspan="14">No replies recorded yet since last restart.</td></tr>`;
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="14">No replies recorded in the last 7 days.</td></tr>`;
       return;
     }
     tbody.innerHTML = list.map((x) => {
