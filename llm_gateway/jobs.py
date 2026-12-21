@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, priority, created);
 CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, requests INTEGER NOT NULL DEFAULT 0,
                                   success INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
-                                  cached INTEGER NOT NULL DEFAULT 0);
+                                  cached INTEGER NOT NULL DEFAULT 0, cancelled INTEGER NOT NULL DEFAULT 0);
 -- what happened to dead letters (dead_letter, resumed, recovered, discarded); kept after the job is deleted
 CREATE TABLE IF NOT EXISTS job_events (at REAL NOT NULL, job_id TEXT NOT NULL, dedup_key TEXT,
                                        event TEXT NOT NULL, detail TEXT);
@@ -114,6 +114,8 @@ class JobQueue:
         have_daily = {r["name"] for r in self._db.execute("PRAGMA table_info(daily)")}
         if "cached" not in have_daily:
             self._db.execute("ALTER TABLE daily ADD COLUMN cached INTEGER NOT NULL DEFAULT 0")
+        if "cancelled" not in have_daily:
+            self._db.execute("ALTER TABLE daily ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
         self.protect_omp, self.max_defer_s = protect_omp, max_defer_s
         self.runner, self.is_idle = runner, is_idle
         self.max_attempts, self.backoff_base_s, self.backoff_cap_s = max_attempts, backoff_base_s, backoff_cap_s
@@ -237,10 +239,15 @@ class JobQueue:
         with self._lock:
             self._bump("failed")
 
+    def record_cancelled(self) -> None:
+        with self._lock:
+            self._bump("cancelled")
+
     def stats(self) -> dict:
         day = time.strftime("%Y-%m-%d")
         with self._lock:
-            d = self._db.execute("SELECT requests, success, failed, cached FROM daily WHERE day=?", (day,)).fetchone()
+            d = self._db.execute("SELECT requests, success, failed, cached, cancelled FROM daily WHERE day=?",
+                                 (day,)).fetchone()
             counts = {(r["status"], r["priority"]): r["n"] for r in self._db.execute(
                 "SELECT status, priority, COUNT(*) AS n FROM jobs GROUP BY status, priority")}
             running = self._db.execute("SELECT * FROM jobs WHERE status='running' LIMIT 1").fetchone()
@@ -264,6 +271,7 @@ class JobQueue:
             "today_success": d["success"] if d else 0,
             "today_failed": d["failed"] if d else 0,
             "today_cached": d["cached"] if d else 0,
+            "today_cancelled": d["cancelled"] if d else 0,
             "queue": {p: counts.get(("queued", p), 0) for p in PRIORITIES},
             "waiting_retry": waiting_retry,
             "running": running_view,
