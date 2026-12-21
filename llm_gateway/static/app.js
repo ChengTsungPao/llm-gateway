@@ -30,7 +30,7 @@ async function api(path, opts = {}) {
   return data;
 }
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmtCtx = (n) => (n == null ? "—" : n >= 1024 ? Math.round(n / 1024) + "K" : String(n));
+const fmtCtx = (n) => (n == null ? "—" : n >= 1048576 ? +(n / 1048576).toFixed(1) + "M" : n >= 1024 ? Math.round(n / 1024) + "K" : String(n));
 const prof = (id) => profiles.find((p) => p.id === id);
 
 function banner(text, kind = "error") {
