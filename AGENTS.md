@@ -20,6 +20,7 @@ Prerequisites:
 - Python >= 3.11
 - [uv](https://docs.astral.sh/uv/) package manager
 - Ollama / llama.cpp (with CUDA build if running local GPU models)
+- Optional, for the Qwen4 `external` profiles: [Strata](https://github.com/Niko1221/Strata) or a Qwen4-capable `llama-server` on the Windows host, started with `scripts/engines.ps1` (see `docs/configuration.md`)
 
 Setup commands:
 ```bash

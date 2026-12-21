@@ -27,6 +27,11 @@ flowchart LR
         LC["llama-server<br/>MoE offload · draft models"]
     end
 
+    subgraph host ["Windows host · external engines (scripts/engines.ps1)"]
+        ST["Strata<br/>Qwen4 · hot experts on the GPU"]
+        LQ["llama-server<br/>Qwen4 GGUF"]
+    end
+
     subgraph k8s ["Kubernetes (Docker Desktop) · namespace llm-agents"]
         P1["pod agent-a<br/>agent loop + tools"]
         P2["pod agent-b<br/>agent loop + tools"]
@@ -47,6 +52,8 @@ flowchart LR
     V1 --> MM
     MM --> OL
     MM --> LC
+    MM -- "external" --> ST
+    MM -- "external" --> LQ
     AG -- "kubectl proxy" --> P1
     AG -- "kubectl proxy" --> P2
     P1 -- "model calls: host.docker.internal/v1" --> V1
@@ -69,6 +76,9 @@ flowchart LR
 ## Quick start
 
 Needs [uv](https://docs.astral.sh/uv/), [Ollama](https://ollama.com), and a CUDA build of [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) for llama.cpp profiles.
+Qwen4 profiles also need [Strata](https://github.com/Niko1221/Strata) or a `llama-server` with Qwen4 support
+(llama.cpp from 2026-12-03; the one bundled with Ollama works), started on the Windows host with
+`scripts\engines.ps1 start <profile id>` before the profile is used ([external engines](docs/configuration.md#external-engines)).
 
 Engines the profiles run on (each model's tag on the Models page names one):
 
@@ -134,6 +144,7 @@ Extras such as `mtp` or `draft` (speculative decoding) sit before the context:
 |---|---|---|---|---:|---:|:---:|
 | **30B and up** | | | | | | |
 | Qwen4 35B-A3B UD-IQ4_XS | 32K | Strata / llama.cpp | GPU+CPU | 61.7 / 33.8 | 61.2 / 34.0 | not evaluated |
+| Qwen4 35B-A3B UD-IQ4_XS | 64K / 128K / 256K | Strata | GPU+CPU | — | 67.2 / 63.9 / 56.8 | not evaluated |
 | Qwen4 35B-A3B UD-IQ3_XXS | 32K | Strata / llama.cpp | GPU+CPU | 62.9 / 23.7 | 64.9 / 24.2 | not evaluated |
 | Qwen4 35B-A3B Compact | 32K | Strata | GPU+CPU | 47.6 | 65.2 | not evaluated |
 | Qwen3.6 35B-A3B | 8K / 32K | llama.cpp | GPU+CPU | 30.5 / 13.6 | 20.1 / 14.0 | not evaluated |
@@ -156,8 +167,24 @@ Sections and order match the Models page: by size, then Qwen, Gemma and others, 
 Where profiles share weights, the 8K one is for fast chat and the larger one for agents (64K for
 Claude Code / Codex). Larger contexts mostly cost speed on GPU+CPU models, whose extra context pushes
 more expert layers to the CPU; Mistral Nemo 12B also drops at 32K. The two Qwen4 UD-IQ rows list the
-same weights on Strata and on llama.cpp. "llama.cpp (Ollama)" means an Ollama model, which Ollama runs
-with llama.cpp. Per-profile details (quantization, launch flags) are on the Models page.
+same weights on Strata and on llama.cpp. The 64K–256K Strata row was measured on 2026-12-20 with an
+English coding prompt (400 tokens, warmed up), not with `scripts/measure.py`, so it has no Chinese figure
+yet; the other Qwen4 rows are `measure.py` results from 2026-12-17. "llama.cpp (Ollama)" means an Ollama
+model, which Ollama runs with llama.cpp. Per-profile details (quantization, launch flags) are on the Models page.
+
+### Qwen4 at long context
+
+- **Context costs RAM, not VRAM.** Strata keeps a fixed part of the KV cache on the GPU and the rest in
+  RAM, so a longer context pushes experts out of RAM, not off the GPU. Up to 128K every expert that is
+  not on the GPU fits in RAM; at 256K about 1.7 GiB of experts are read from the SSD and generation is
+  about 15% slower than at 32K. **128K is the recommended context.**
+- **Generation barely slows down with context.** Per its model card, Qwen4-35B-A3B has no full-attention
+  layers: 30 of its 40 layers are Gated DeltaNet (a fixed-size state) and 10 are sparse attention that
+  reads at most 2,048 past tokens per step.
+- **The first read of a long prompt is the slow part.** Prefill runs at about 1,800 tok/s, so a cold
+  128K prompt waits about 74 s for the first token. A request that repeats an earlier prefix reuses
+  Strata's KV cache: adding 1K tokens to a 128K conversation takes about 1 s. Any change early in the
+  prompt means recomputing from that point on.
 
 ### How agent models are chosen
 
