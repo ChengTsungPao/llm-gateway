@@ -287,7 +287,7 @@ function renderQueue() {
   }).join("");
   const curThink = guard?.thinking || "low";
   const thinkOpts = ["off", "low", "medium", "high", "default"].map(
-    (v) => `<option value="${v}"${v === curThink ? " selected" : ""}>${v === "default" ? "engine default" : v}</option>`
+    (v) => `<option value="${v}"${v === curThink ? " selected" : ""}>${v === "default" ? "model default" : v}</option>`
   ).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
     <div class="res-queue latency"><div class="latency-head"><strong>omp protection, ${state}</strong>
