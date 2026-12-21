@@ -70,6 +70,8 @@ def create_app(cfg: Config) -> FastAPI:
     speed = manager.speed = SpeedLog(cfg.jobs.db)   # generation speed of every reply, for the Models page
     compactor = Compactor()
     gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
+    omp_thinking_levels = ("off", "low", "medium", "high", "default")
+    omp_thinking = {"effort": "low"}
     # The agent calls this same server's /v1 API, like any other client would.
     runtime = AgentRuntime(cfg.agent, f"http://127.0.0.1:{cfg.port}/v1", cfg.api_key)
     context_of = {p.id: p.context for p in cfg.profiles}
@@ -158,13 +160,25 @@ def create_app(cfg: Config) -> FastAPI:
                 if key in titles:
                     item["title"] = titles[key]
         return {**snap, "omp": {**manager.omp_protection(), "grace_s": cfg.jobs.omp_grace_s,
-                                   "max_defer_s": cfg.jobs.omp_max_defer_s},
+                                   "max_defer_s": cfg.jobs.omp_max_defer_s, "thinking": omp_thinking["effort"]},
                 "recent_latency": list(speed.recent)[:5], "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
+
+    @app.post("/api/omp/thinking", dependencies=[Depends(require_key)])
+    async def set_omp_thinking(payload: dict):
+        effort = str(payload.get("effort", "")).strip().lower()
+        if effort not in omp_thinking_levels:
+            raise HTTPException(400, f"effort must be one of {list(omp_thinking_levels)}")
+        omp_thinking["effort"] = effort
+        return {"effort": effort}
 
     @app.get("/api/latency", dependencies=[Depends(require_key)])
     async def latency():
         return {"recent": list(speed.recent), "omp": manager.omp_protection()}
+
+    @app.get("/latency")
+    async def latency_page():
+        return FileResponse(STATIC / "latency.html")
 
     @app.get("/api/speed", dependencies=[Depends(require_key)])
     async def speed_summary(days: float = 7):
@@ -315,8 +329,9 @@ def create_app(cfg: Config) -> FastAPI:
             profile = profile_or_404(model_id)
             who = caller(request)
             if (who["source"] == "omp" and profile.engine == "strata"
-                    and profile.id.startswith("qwen4-") and "think" not in body):
-                body.setdefault("reasoning_effort", "low")
+                    and profile.id.startswith("qwen4-") and "think" not in body
+                    and omp_thinking["effort"] != "default"):
+                body.setdefault("reasoning_effort", omp_thinking["effort"])
         except Exception:
             jobs.record_failed()
             raise

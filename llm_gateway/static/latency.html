@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Latency Details · llm-gateway</title>
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="stylesheet" href="/static/styles.css">
+<style>
+  body { overflow: auto; }
+  .wrap { max-width: 1440px; width: 100%; margin: 0 auto; padding: 20px 24px 48px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+  .head h1 { margin: 0; font-size: 1.25rem; display: flex; align-items: center; gap: 8px; }
+  .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .sub { margin: 0 0 14px; color: var(--muted); font-size: .86rem; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+  .tbl-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: .84rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  thead th { position: sticky; top: 0; background: var(--surface-2); color: var(--muted); font-weight: 600; text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--line); }
+  thead th:nth-child(-n+3) { text-align: left; }
+  tbody td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+  tbody td:nth-child(-n+3) { text-align: left; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--surface-2); }
+  .src { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: .74rem; font-weight: 600; background: var(--surface-2); color: var(--fg); }
+  .src.omp { background: var(--accent-soft); color: var(--accent); }
+  .src.chat { background: var(--warn-soft); color: var(--warn); }
+  .hit-good { color: var(--accent); font-weight: 600; }
+  .hit-low { color: var(--warn); font-weight: 600; }
+  .model-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: .78rem; }
+  .empty-row td { text-align: center !important; color: var(--muted); padding: 28px; }
+  a.btn-link { text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 11px; font-size: .84rem; color: var(--fg); }
+  a.btn-link:hover { background: var(--surface-2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <h1><span class="logo">▚</span> Latency Details <span class="chip" id="ompState">omp protection, …</span></h1>
+    <div class="head-actions">
+      <label class="think-toggle"><input type="checkbox" id="autoRefresh" checked> Auto refresh (5s)</label>
+      <button type="button" class="ghost" id="refreshBtn">Refresh</button>
+      <a class="btn-link" href="/api/latency" target="_blank" rel="noopener">Raw JSON ↗</a>
+      <a class="btn-link" href="/">← Gateway</a>
+    </div>
+  </div>
+  <p class="sub" id="summary">Loading recent replies (in-memory ring buffer, up to 100 latest)…</p>
+  <div class="card">
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Source</th>
+            <th>Model</th>
+            <th>Queue (s)</th>
+            <th>Prefill (s)</th>
+            <th>TTFT (s)</th>
+            <th>Answer (s)</th>
+            <th>Total (s)</th>
+            <th>Decode</th>
+            <th>Input</th>
+            <th>Cached</th>
+            <th>Reuse</th>
+            <th>Output</th>
+            <th>Reason</th>
+          </tr>
+        </thead>
+        <tbody id="rows">
+          <tr class="empty-row"><td colspan="14">Loading…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+<script>
+"use strict";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sec = (ms) => ms == null ? "—" : (ms / 1000).toFixed(2);
+const num = (n) => n == null ? "—" : Number(n).toLocaleString();
+const timeStr = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+
+function getKey() {
+  try { return JSON.parse(localStorage.getItem("llmgw.key") || '""') || ""; } catch { return ""; }
+}
+
+async function load() {
+  const headers = {};
+  const key = getKey();
+  if (key) headers.Authorization = "Bearer " + key;
+  try {
+    const r = await fetch("/api/latency", { headers });
+    if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
+    const data = await r.json();
+    const g = data.omp || {};
+    const state = g.active ? "active" : g.remaining_s > 0 ? `${Math.ceil(g.remaining_s)}s left` : "idle";
+    document.getElementById("ompState").textContent = `omp protection, ${state}`;
+    const list = data.recent || [];
+    document.getElementById("summary").textContent =
+      `Showing ${list.length} recent repl${list.length === 1 ? "y" : "ies"} (in-memory, max 100; resets on restart). Updated ${new Date().toLocaleTimeString([], { hour12: false })}.`;
+    const tbody = document.getElementById("rows");
+    if (!list.length) {
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="14">No replies recorded yet since last restart.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = list.map((x) => {
+      const hasReuse = x.input_tokens && x.cached_tokens != null;
+      const pct = hasReuse ? (100 * x.cached_tokens / x.input_tokens) : null;
+      const hitText = pct == null ? "—" : pct.toFixed(1) + "%";
+      const hitCls = pct == null ? "" : pct >= 85 ? "hit-good" : "hit-low";
+      const srcCls = x.source === "omp" ? "omp" : x.source === "chat" ? "chat" : "";
+      return `<tr>
+        <td>${timeStr(x.at)}</td>
+        <td><span class="src ${srcCls}">${esc(x.source)}</span></td>
+        <td class="model-cell" title="${esc(x.model)}">${esc(x.model)}</td>
+        <td>${sec(x.queue_ms)}</td>
+        <td>${sec(x.prefill_ms)}</td>
+        <td>${sec(x.ttft_ms)}</td>
+        <td>${sec(x.visible_ms)}</td>
+        <td>${sec(x.total_ms)}</td>
+        <td>${x.decode_tps != null ? x.decode_tps.toFixed(1) + " t/s" : "—"}</td>
+        <td>${num(x.input_tokens)}</td>
+        <td>${num(x.cached_tokens)}</td>
+        <td class="${hitCls}">${hitText}</td>
+        <td>${num(x.output_tokens)}</td>
+        <td>${num(x.reasoning_tokens)}</td>
+      </tr>`;
+    }).join("");
+  } catch (err) {
+    document.getElementById("summary").textContent = "Failed to load /api/latency: " + err.message;
+  }
+}
+
+document.getElementById("refreshBtn").addEventListener("click", load);
+let timer = setInterval(() => { if (document.getElementById("autoRefresh").checked) load(); }, 5000);
+load();
+</script>
+</body>
+</html>

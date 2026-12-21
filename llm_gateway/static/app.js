@@ -218,10 +218,12 @@ function renderResources() {
   $("#resToggle").textContent = open ? "Resources ▾" : "Resources ▸";
   $("#resToggle").setAttribute("aria-expanded", String(open));
   box.hidden = !meters.length || !open;
-  box.innerHTML = meters.map((m) => `<div class="res-item" title="${esc(m.t)}">
-    <span class="res-k">${m.k}</span><span class="res-v">${m.v}</span>
-    <span class="meter"><span class="meter-fill${m.pct >= 90 ? " hot" : ""}" style="width:${Math.min(100, m.pct).toFixed(0)}%"></span></span></div>`).join("")
-    + (onModels ? renderQueue() : "");
+  if (document.activeElement?.id !== "ompThinking") {
+    box.innerHTML = meters.map((m) => `<div class="res-item" title="${esc(m.t)}">
+      <span class="res-k">${m.k}</span><span class="res-v">${m.v}</span>
+      <span class="meter"><span class="meter-fill${m.pct >= 90 ? " hot" : ""}" style="width:${Math.min(100, m.pct).toFixed(0)}%"></span></span></div>`).join("")
+      + (onModels ? renderQueue() : "");
+  }
   const inQueue = gpuJobIds();
   const bg = (status.jobs?.waiting || []).filter((b) => !inQueue.has(b.id)).length;
   const n = onModels ? (status.queue?.length || 0) + (status.tasks?.waiting?.length || 0) + bg : 0;
@@ -283,12 +285,35 @@ function renderQueue() {
       <td>${seconds(r.prefill_ms)}</td><td>${seconds(r.ttft_ms)}</td><td>${seconds(r.visible_ms)}</td>
       <td>${hit}</td><td>${r.reasoning_tokens ?? "—"}</td></tr>`;
   }).join("");
+  const curThink = guard?.thinking || "low";
+  const thinkOpts = ["off", "low", "medium", "high", "default"].map(
+    (v) => `<option value="${v}"${v === curThink ? " selected" : ""}>${v === "default" ? "engine default" : v}</option>`
+  ).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
-    <div class="res-queue latency"><div class="latency-head"><strong>omp protection, ${state}</strong><a class="latency-link" href="/api/latency" target="_blank" rel="noopener">Details ↗</a></div>
+    <div class="res-queue latency"><div class="latency-head"><strong>omp protection, ${state}</strong>
+      <div class="latency-actions">
+        <label class="omp-think" title="Default reasoning_effort for OMP on Strata Qwen4 (hot-switched per request)">Thinking
+          <select id="ompThinking" aria-label="OMP thinking effort">${thinkOpts}</select></label>
+        <a class="latency-link" href="/latency" target="_blank" rel="noopener">Details ↗</a>
+      </div></div>
     ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th>
       <th>Prefill</th><th>TTFT</th><th>Answer</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
       <tbody>${rows}</tbody></table>` : ""}</div>`;
 }
+
+$("#res").addEventListener("change", async (e) => {
+  if (e.target?.id !== "ompThinking") return;
+  const sel = e.target;
+  const effort = sel.value;
+  sel.disabled = true;
+  try {
+    await api("/api/omp/thinking", { method: "POST", body: JSON.stringify({ effort }) });
+    if (status.omp) status.omp.thinking = effort;
+  } catch (err) { banner(err.message); }
+  sel.disabled = false;
+  sel.blur();
+  pollStatus();
+});
 
 $("#resToggle").addEventListener("click", () => { store.set("resOpen", !store.get("resOpen", false)); renderResources(); });
 
