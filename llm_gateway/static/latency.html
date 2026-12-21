@@ -51,8 +51,8 @@
         <thead>
           <tr>
             <th>Time</th>
-            <th>Source</th>
             <th>Model</th>
+            <th>Source</th>
             <th>Queue (s)</th>
             <th>Prefill (s)</th>
             <th>TTFT (s)</th>
@@ -111,8 +111,8 @@ async function load() {
       const srcCls = x.source === "omp" ? "omp" : x.source === "chat" ? "chat" : "";
       return `<tr>
         <td>${timeStr(x.at)}</td>
-        <td><span class="src ${srcCls}">${esc(x.source)}</span></td>
         <td class="model-cell" title="${esc(x.model)}">${esc(x.model)}</td>
+        <td><span class="src ${srcCls}">${esc(x.source)}</span></td>
         <td>${sec(x.queue_ms)}</td>
         <td>${sec(x.prefill_ms)}</td>
         <td>${sec(x.ttft_ms)}</td>
