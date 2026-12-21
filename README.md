@@ -108,6 +108,18 @@ Agent pods: enable Kubernetes in Docker Desktop and build the image
 (`docker build -f deploy/agent.Dockerfile -t llm-gateway-agent:latest .`).
 All settings: [docs/configuration.md](docs/configuration.md).
 
+## Current configuration
+
+Summary of the active scheduling, session protection, thinking default, and monitoring settings on this gateway (details in [docs/configuration.md](docs/configuration.md) and [docs/async-jobs.md](docs/async-jobs.md)):
+
+| Area | Active setting | Details |
+|---|---|---|
+| **Request priority** | `chat` (0) → `agent` / `omp` (1) → `api` (2) → `admin` (3) | OMP sends `X-LLM-Gateway-Source: omp` so interactive coding sessions stay ahead of general API calls. |
+| **OMP session protection** | `jobs.omp_grace_s = 120`, `jobs.omp_max_defer_s = 600` | While OMP is running, queued, or within 120 s of its last reply, `normal` and `idle_only` async jobs (including Memory Hub) are deferred to preserve KV prefix cache. `high` async jobs and interactive `chat` are not blocked; any deferred job runs after 600 s to prevent starvation ([docs/async-jobs.md](docs/async-jobs.md#omp-session-protection)). |
+| **OMP thinking default** | `reasoning_effort = "low"` on Strata `qwen4-*` | Applied when `X-LLM-Gateway-Source: omp` calls a Strata `qwen4-*` profile without an explicit `reasoning_effort` or `think` field ([docs/configuration.md](docs/configuration.md#workload-headers-and-thinking-default)). |
+| **Primary OMP profile** | `qwen4-35b-a3b-iq4xs-256k-strata` | 256K context on host Strata (`scripts/engines.ps1`), keeping full long-session context without dropping to 128K. |
+| **Latency & cache metrics** | `GET /api/latency` (last 100) + `/api/status` (`recent_latency`, `omp`) | Tracks `source`, `model`, `queue_ms`, `prefill_ms`, `ttft_ms`, `visible_ms`, `total_ms`, `decode_tps`, `input_tokens`, `output_tokens`, `cached_tokens`, and `reasoning_tokens` (metadata only; [docs/configuration.md](docs/configuration.md#request-latency-and-cache-metrics)). |
+
 ## Models (RTX 3060 12 GB)
 
 Speeds are tokens/s through the gateway (`scripts/measure.py`) on a Chinese chat prompt and an English
@@ -246,8 +258,10 @@ providers:
     baseUrl: http://127.0.0.1:8790/v1
     api: openai-completions
     auth: none
+    headers:
+      X-LLM-Gateway-Source: omp
     compat: {supportsDeveloperRole: false, supportsReasoningEffort: false}
-    models: [{id: qwen3.5-9b-q4km-64k-ollama, contextWindow: 65536}]
+    models: [{id: qwen4-35b-a3b-iq4xs-256k-strata, contextWindow: 262144}]
 ```
 
 ## API
@@ -258,7 +272,8 @@ providers:
 | POST | `/v1/chat/completions` | OpenAI chat (stream, tools; extra field `think`) |
 | POST | `/v1/messages`, `/v1/messages/count_tokens` | Anthropic Messages (Claude Code) |
 | POST | `/v1/responses` | OpenAI Responses (Codex), stateless |
-| GET | `/api/status` | Loaded model, GPU queue, CPU / RAM / GPU / VRAM |
+| GET | `/api/status` | Loaded model, GPU queue, OMP protection status, recent latency, CPU / RAM / GPU / VRAM |
+| GET | `/api/latency` | Last 100 requests' queue/prefill/TTFT/visible latency, decode speed, and prefix cache token counts |
 | POST | `/api/activate`, `/api/unload` | Load a model ahead of time / release the GPU (both wait their turn; `/api/unload?force=true` releases now and clears leftovers, as the UI's Release button does) |
 | POST | `/v1/async/chat/completions` | Background job: returns a `job_id` at once; poll `GET /v1/jobs/{id}`. Priorities, retries, dead letters, stats: [docs/async-jobs.md](docs/async-jobs.md) |
 | | `/api/agent/...` | Agent sessions for the web UI ([docs/agent.md](docs/agent.md)) |

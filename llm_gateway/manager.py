@@ -31,7 +31,7 @@ from .backends import Backend, BackendError
 from .config import Config, Profile
 from .speed import Timed
 
-PRIORITY = {"chat": 0, "agent": 1, "api": 2, "admin": 3}
+PRIORITY = {"chat": 0, "agent": 1, "omp": 1, "api": 2, "admin": 3}
 
 
 class ModelBusy(RuntimeError):
@@ -76,6 +76,7 @@ class ModelManager:
         self._waiting: list[Ticket] = []
         self._running: Ticket | None = None
         self._leases: dict[str, Lease] = {}
+        self._omp_until = 0.0
         self._seq = itertools.count()
         self.backend: Backend | None = None
         self.active_id: str | None = None
@@ -133,6 +134,16 @@ class ModelManager:
         loaded = self.cfg.profile(self.active_id) if self.active_id else None
         return (loaded is not None and self.status == "ready" and weights(loaded) == weights(p)
                 and loaded.context >= p.context)
+
+    def omp_protection(self) -> dict:
+        # One local OMP workload. This soft lease gates async dispatch only.
+        active = bool(self._running and self._running.source == "omp") or any(
+            t.source == "omp" for t in self._waiting)
+        return {"active": active, "remaining_s": round(max(0.0, self._omp_until - time.monotonic()), 1)}
+
+    def protect_omp(self) -> bool:
+        guard = self.omp_protection()
+        return self.cfg.jobs.omp_grace_s > 0 and (guard["active"] or guard["remaining_s"] > 0)
 
     def _order(self) -> list[Ticket]:
         return sorted(self._waiting, key=lambda t: (PRIORITY.get(t.source, 2), t.seq))
@@ -211,10 +222,12 @@ class ModelManager:
             backend = await self._load(profile)
             if lease:
                 self._leases[lease] = Lease(lease, self.active_id)
-            yield Timed(backend, self.speed, profile.id, source) if self.speed else backend
+            yield Timed(backend, self.speed, profile.id, source, ticket.created, ticket.started) if self.speed else backend
         finally:
             async with self._cond:
                 self._running = None
+                if source == "omp":
+                    self._omp_until = time.monotonic() + self.cfg.jobs.omp_grace_s
                 if lease and lease in self._leases:
                     self._leases[lease].last_used = time.time()
                 self._cond.notify_all()

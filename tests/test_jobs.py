@@ -397,3 +397,90 @@ def test_api_chat_completions_tracked_in_stats(tmp_path):
     assert s1["today_requests"] == 1
     assert s1["today_failed"] == 1
 
+
+async def test_omp_protection_defers_normal_and_idle_but_allows_high_and_respects_max_defer(tmp_path):
+    protected = {"v": True}
+    ran = []
+
+    async def runner(job, mark_running):
+        mark_running()
+        ran.append(job["body"]["n"])
+        return OK
+
+    q = make(tmp_path, runner, protect_omp=lambda: protected["v"], max_defer_s=60)
+    q.start()
+    normal = q.submit({"n": "normal"}, model="m", priority="normal")
+    idle = q.submit({"n": "idle"}, model="m", priority="idle_only")
+    high = q.submit({"n": "high"}, model="m", priority="high")
+    await finished(q, high["id"])
+    await asyncio.sleep(0.05)
+    assert ran == ["high"]
+    assert q.get(normal["id"])["status"] == "queued"
+    assert q.get(idle["id"])["status"] == "queued"
+
+    # Past max_defer_s: starvation guard lets normal/idle_only run even while OMP is still active
+    with q._lock:
+        q._db.execute("UPDATE jobs SET created = created - 120 WHERE id IN (?, ?)", (normal["id"], idle["id"]))
+    q._wake.set()
+    await finished(q, normal["id"])
+    await finished(q, idle["id"])
+    assert ran == ["high", "normal", "idle"]
+    await q.close()
+
+
+def test_omp_default_reasoning_effort_and_latency_endpoint(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from llm_gateway import server as srv
+
+    seen = []
+
+    class FakeExternal:
+        async def load(self):
+            pass
+
+        async def unload(self):
+            pass
+
+        async def chat(self, body):
+            seen.append(dict(body))
+            return {
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 10,
+                          "prompt_tokens_details": {"cached_tokens": 80}},
+                "timings": {"prompt_ms": 25.0, "predicted_n": 10, "predicted_per_second": 55.0},
+            }
+
+    monkeypatch.setattr(srv, "make_backend", lambda profile, cfg, client: FakeExternal())
+    cfg = {
+        "profiles": [{
+            "id": "qwen4-35b-a3b-iq4xs-256k-strata", "name": "Qwen4", "backend": "external",
+            "engine": "strata", "url": "http://127.0.0.1:8080", "model": "qwen4", "context": 262144,
+        }]
+    }
+    (tmp_path / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    c = TestClient(srv.create_app(load_config(tmp_path / "config.json")))
+
+    # OMP without reasoning_effort or think -> defaults to low
+    r1 = c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "omp"},
+                json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "messages": [{"role": "user", "content": "hi"}]})
+    assert r1.status_code == 200 and seen[-1]["reasoning_effort"] == "low"
+
+    # Explicit reasoning_effort is preserved
+    r2 = c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "omp"},
+                json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "reasoning_effort": "high",
+                      "messages": [{"role": "user", "content": "hi"}]})
+    assert r2.status_code == 200 and seen[-1]["reasoning_effort"] == "high"
+
+    # Explicit think=false is not overridden with reasoning_effort=low
+    r3 = c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "omp"},
+                json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "think": False,
+                      "messages": [{"role": "user", "content": "hi"}]})
+    assert r3.status_code == 200 and "reasoning_effort" not in seen[-1]
+
+    # /api/latency exposes recent metrics and OMP protection state
+    lat = c.get("/api/latency").json()
+    assert len(lat["recent"]) == 3
+    assert lat["recent"][0]["source"] == "omp"
+    assert lat["recent"][0]["cached_tokens"] == 80
+    assert lat["omp"]["remaining_s"] > 0
+

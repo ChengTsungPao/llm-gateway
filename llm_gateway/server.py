@@ -120,7 +120,7 @@ def create_app(cfg: Config) -> FastAPI:
         task's lease, and a request id the UI uses to find its own place in the queue."""
         h = request.headers
         source = h.get("x-llm-gateway-source", "api")
-        source = source if source in ("chat", "agent") else "api"
+        source = source if source in ("chat", "agent", "omp") else "api"
         return {"source": source, "lease": (h.get("x-llm-gateway-lease") or None) if source == "agent" else None,
                 "request_id": h.get("x-llm-gateway-request-id") or uuid.uuid4().hex}
 
@@ -157,8 +157,14 @@ def create_app(cfg: Config) -> FastAPI:
                 key = item.get("lease") or item.get("id")
                 if key in titles:
                     item["title"] = titles[key]
-        return {**snap, "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
+        return {**snap, "omp": {**manager.omp_protection(), "grace_s": cfg.jobs.omp_grace_s,
+                                   "max_defer_s": cfg.jobs.omp_max_defer_s},
+                "recent_latency": list(speed.recent)[:5], "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
+
+    @app.get("/api/latency", dependencies=[Depends(require_key)])
+    async def latency():
+        return {"recent": list(speed.recent), "omp": manager.omp_protection()}
 
     @app.get("/api/speed", dependencies=[Depends(require_key)])
     async def speed_summary(days: float = 7):
@@ -239,7 +245,8 @@ def create_app(cfg: Config) -> FastAPI:
 
     jobs = JobQueue(cfg.jobs.db, run_job, gpu_idle, max_attempts=cfg.jobs.max_attempts,
                     backoff_base_s=cfg.jobs.backoff_base_s, backoff_cap_s=cfg.jobs.backoff_cap_s,
-                    timeout_s=cfg.jobs.timeout_s)
+                    timeout_s=cfg.jobs.timeout_s, protect_omp=manager.protect_omp,
+                    max_defer_s=cfg.jobs.omp_max_defer_s)
 
     @app.post("/v1/async/chat/completions", dependencies=[Depends(require_key)], status_code=202)
     async def async_chat(body: dict):
@@ -307,6 +314,9 @@ def create_app(cfg: Config) -> FastAPI:
                 raise HTTPException(400, "no 'model' given and no model is active")
             profile = profile_or_404(model_id)
             who = caller(request)
+            if (who["source"] == "omp" and profile.engine == "strata"
+                    and profile.id.startswith("qwen4-") and "think" not in body):
+                body.setdefault("reasoning_effort", "low")
         except Exception:
             jobs.record_failed()
             raise

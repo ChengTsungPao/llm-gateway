@@ -27,6 +27,9 @@ Not committed either; `config.example.json` is the template.
 | `agent.max_steps` | Model calls per agent turn before it stops and asks you to continue. |
 | `agent.max_running` | Agent tasks running at the same time (default 1). |
 | `agent.hooks`, `agent.mcp_servers` | Shell hooks and MCP servers for the agent ([examples](agent.md#7-extending-it)). |
+| `jobs.max_attempts`, `backoff_base_s`, `backoff_cap_s`, `timeout_s` | Async job retry/backoff and execution timeout settings ([docs/async-jobs.md](async-jobs.md)). |
+| `jobs.omp_grace_s` | Seconds to keep deferring `normal` / `idle_only` async jobs after an `omp` request finishes (default `120`; `0` disables). |
+| `jobs.omp_max_defer_s` | Maximum seconds an async job may be deferred by OMP protection before running anyway (default `600`). |
 
 Each entry in `profiles`:
 
@@ -81,6 +84,28 @@ protection); the script allows that name with `STRATA_ALLOWED_HOSTS` and Strata 
 
 `Qwen/Qwen4-35B-A3B-FP8` has no profile: FP8 safetensors need an engine such as vLLM and about 35 GB of
 GPU memory; neither Strata nor llama.cpp loads them.
+
+## Workload headers and thinking default
+
+Clients can tag requests with `X-LLM-Gateway-Source` (`chat`, `agent`, `omp`, or `api` by default):
+
+- **Queue priority (`manager.py`):** `chat` (0) → `agent` / `omp` (1) → `api` (2) → `admin` (3).
+- **OMP session protection:** `X-LLM-Gateway-Source: omp` activates the async-job grace window
+  (`jobs.omp_grace_s` / `jobs.omp_max_defer_s`; see [docs/async-jobs.md](async-jobs.md#omp-session-protection)).
+- **Thinking default for OMP on Strata Qwen4:** when `source == "omp"` calls a Strata `qwen4-*` profile
+  via `/v1/chat/completions`, the gateway defaults `reasoning_effort` to `"low"` **only if** the request
+  does not already specify `reasoning_effort` or `think`. Explicit client settings always win.
+
+## Request latency and cache metrics
+
+Every request executed through `ModelManager` is wrapped by `speed.Timed` and appended to an in-memory
+ring buffer (last 100 requests, metadata only—no prompts or completions stored):
+
+- `GET /api/latency` returns `{"recent": [...], "omp": {"active": bool, "remaining_s": float}}`.
+- `GET /api/status` includes the latest 5 entries in `recent_latency` plus `omp` protection settings and countdown.
+
+Fields recorded per request: `at`, `source`, `model`, `queue_ms`, `prefill_ms`, `ttft_ms`, `visible_ms`,
+`total_ms`, `decode_tps`, `input_tokens`, `output_tokens`, `cached_tokens`, and `reasoning_tokens`.
 
 ## Where the models come from
 

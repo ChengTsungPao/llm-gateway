@@ -105,6 +105,8 @@ class JobsConfig:
     backoff_base_s: float = 30       # wait before the 2nd try; doubles each time
     backoff_cap_s: float = 900
     timeout_s: float = 900           # execution timeout, counted from the moment generation starts
+    omp_grace_s: int = 120
+    omp_max_defer_s: int = 600
     db: Path | None = None           # default: <agent.data_dir>/jobs.db
 
 
@@ -236,6 +238,8 @@ def load_config(path: Path) -> Config:
         backoff_base_s=float(jobs_raw.get("backoff_base_s", 30)),
         backoff_cap_s=float(jobs_raw.get("backoff_cap_s", 900)),
         timeout_s=float(jobs_raw.get("timeout_s", 900)),
+        omp_grace_s=max(0, int(jobs_raw.get("omp_grace_s", 120))),
+        omp_max_defer_s=max(0, int(jobs_raw.get("omp_max_defer_s", 600))),
         db=Path(jobs_raw["db"]) if jobs_raw.get("db") else agent.data_dir / "jobs.db",
     )
     return Config(

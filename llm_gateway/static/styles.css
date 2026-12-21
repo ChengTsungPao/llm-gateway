@@ -343,3 +343,9 @@ details.think div { white-space: pre-wrap; margin-top: 4px; }
   .jb-card .jb-v { font-size: 18px; }
   .jb-dead-row { flex-direction: column; }
 }
+
+.latency { min-width: 0; overflow-x: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.latency table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.latency caption { text-align: left; padding: 6px 0; color: var(--muted); }
+.latency :is(th, td) { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--line); }
+.latency :is(th, td):first-child { text-align: left; }
