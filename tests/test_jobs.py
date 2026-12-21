@@ -516,3 +516,17 @@ def test_omp_default_reasoning_effort_and_latency_endpoint(tmp_path, monkeypatch
     assert lat["recent"][0]["cached_tokens"] == 80
     assert lat["omp"]["remaining_s"] > 0
 
+    # Hot-switch OMP default thinking via /api/omp/thinking
+    assert c.post("/api/omp/thinking", json={"effort": "invalid"}).status_code == 400
+    assert c.post("/api/omp/thinking", json={"effort": "high"}).json() == {"effort": "high"}
+    assert c.get("/api/status").json()["omp"]["thinking"] == "high"
+    c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "omp"},
+           json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "messages": [{"role": "user", "content": "hi"}]})
+    assert seen[-1]["reasoning_effort"] == "high"
+
+    # Switching to 'default' omits reasoning_effort so engine default applies
+    assert c.post("/api/omp/thinking", json={"effort": "default"}).json() == {"effort": "default"}
+    c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "omp"},
+           json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "messages": [{"role": "user", "content": "hi"}]})
+    assert "reasoning_effort" not in seen[-1]
+
