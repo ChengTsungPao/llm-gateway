@@ -95,6 +95,17 @@ Clients can tag requests with `X-LLM-Gateway-Source` (`chat`, `agent`, `omp`, or
 - **Thinking default for OMP on Strata Qwen4:** when `source == "omp"` calls a Strata `qwen4-*` profile
   via `/v1/chat/completions`, the gateway defaults `reasoning_effort` to `"low"` **only if** the request
   does not already specify `reasoning_effort` or `think`. Explicit client settings always win.
+- **4-layer thinking precedence:**
+  1. **Client (`~/.omp/agent/models.yml`, Web UI, API):** explicit `reasoning_effort` or `think`. With
+     `compat.supportsReasoningEffort: false`, OMP omits `reasoning_effort` and lets the gateway default
+     apply (`config.yml`'s `hideThinkingBlock: true` only hides the display, not generation).
+  2. **Gateway (`server.py` / `backends.py`):** applies the OMP Strata `qwen4-*` `"low"` default when
+     unspecified, and maps `think: false` to Strata `reasoning_effort: "off"` or llama.cpp
+     `chat_template_kwargs` (`enable_thinking: false`, `reasoning_effort: "off"`).
+  3. **Engine (`scripts/engines.ps1` / Strata):** no fixed reasoning flag is passed at launch, so
+     unspecified requests use the engine's default.
+  4. **Model chat template:** applies the requested effort (`off` / `low` / `medium` / `high`), or
+     ignores it on non-thinking models.
 
 ## Request latency and cache metrics
 

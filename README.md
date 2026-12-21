@@ -83,7 +83,16 @@ Docker as `http://host.docker.internal:8080`) serving **Qwen4 35B-A3B UD-IQ4_XS 
 | `.env` (template: [`.env.example`](.env.example)) | Machine-specific paths (`STRATA_CMD`, `STRATA_DATA_DIR`, `QWEN4_GGUF_IQ4XS`, `OLLAMA_URL`, `API_KEY`, `TZ`) |
 | [`scripts/engines.ps1`](scripts/engines.ps1) | Host engine launch commands and flags for Strata and Qwen4 `llama-server` |
 | [`docker-compose.yml`](docker-compose.yml) | Container port (`8790`), mounted config/data/logs volumes, GPU access |
-| `~/.omp/agent/models.yml` (host) | oh-my-pi provider URL, `X-LLM-Gateway-Source: omp` header, and model list |
+| `~/.omp/agent/models.yml` (host) | oh-my-pi provider URL, `X-LLM-Gateway-Source: omp` header, `compat.supportsReasoningEffort`, and model list |
+
+### Thinking / reasoning precedence
+
+Thinking can be configured at 4 layers (earliest explicit value wins; details in [docs/configuration.md](docs/configuration.md#workload-headers-and-thinking-default)):
+
+1. **Client request** — explicit `reasoning_effort` or `think` sent by the client. In OMP `models.yml`, `compat.supportsReasoningEffort: false` omits it so the gateway default applies (set `true` to control effort per session in OMP). Note: OMP `config.yml`'s `hideThinkingBlock: true` only hides the UI block; it does not disable reasoning.
+2. **Gateway default** — for `X-LLM-Gateway-Source: omp` on Strata `qwen4-*`, defaults `reasoning_effort` to `"low"` when neither `reasoning_effort` nor `think` is provided; translates Web UI `think: false` to Strata `reasoning_effort: "off"` or llama.cpp `chat_template_kwargs`.
+3. **Engine default** — Strata (`scripts/engines.ps1`) does not force a reasoning level, so requests without `reasoning_effort` fall back to Strata's default (deep reasoning on Qwen4).
+4. **Model template** — the model's chat template interprets `reasoning_effort` (`off` / `low` / `medium` / `high`); non-thinking models ignore it.
 
 ## Quick start
 
