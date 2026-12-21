@@ -349,3 +349,30 @@ details.think div { white-space: pre-wrap; margin-top: 4px; }
 .latency caption { text-align: left; padding: 6px 0; color: var(--muted); }
 .latency :is(th, td) { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--line); }
 .latency :is(th, td):first-child { text-align: left; }
+
+/* desktop layout: wider centered content, two-column Resources/Models/API, centered chat thread */
+@media (min-width: 960px) {
+  .topbar { padding: 8px 24px; }
+  .tabs { padding: 6px 24px; }
+  .res {
+    order: 5; flex: 1 1 100%;
+    padding-top: 8px; margin-top: 2px; border-top: 1px solid var(--line);
+    gap: 8px 18px;
+  }
+  .res ol.res-queue { grid-column: 1 / 3; align-self: start; }
+  .res .res-queue.latency { grid-column: 3 / 5; align-self: start; }
+
+  .convs { width: 270px; }
+  .chat-head, .ag-workspace summary, .ag-workspace .ws-body, .ag-todos { padding-left: 24px; padding-right: 24px; }
+  .messages { padding: 20px max(24px, calc((100% - 920px) / 2)); }
+  .composer { padding: 12px max(24px, calc((100% - 920px) / 2)); }
+  .msg, .tool, .perm, .notice { max-width: min(920px, 100%); }
+}
+
+@media (min-width: 1200px) {
+  .page { padding: 24px 28px 48px; }
+  .page > * { max-width: 1360px; }
+  .model-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+  .size-section { grid-column: 1 / -1; }
+  .endpoints { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+}
