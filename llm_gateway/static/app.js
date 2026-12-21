@@ -284,7 +284,7 @@ function renderQueue() {
       <td>${hit}</td><td>${r.reasoning_tokens ?? "—"}</td></tr>`;
   }).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
-    <div class="res-queue latency"><strong>OMP protection · ${state}</strong>
+    <div class="res-queue latency"><strong>omp protection, ${state}</strong>
     ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th>
       <th>Prefill</th><th>TTFT</th><th>Answer</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
       <tbody>${rows}</tbody></table>` : ""}</div>`;
