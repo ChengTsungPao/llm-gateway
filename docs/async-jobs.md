@@ -43,12 +43,12 @@ Memory Hub's memory extraction. Code: `llm_gateway/jobs.py`; routes in `server.p
 When an OMP client sends `X-LLM-Gateway-Source: omp`, the gateway treats OMP as an active interactive
 session to protect its KV prefix cache between tool calls:
 
-- **Protection window (`jobs.omp_grace_s`, default `120`).** Active while any `omp` request is running or
+- **Protection window (`jobs.omp_grace_s`, default `600`).** Active while any `omp` request is running or
   queued, plus `omp_grace_s` seconds after the last `omp` request completes. Set to `0` to disable.
 - **Scope.** While protected, `normal` and `idle_only` async jobs are deferred in `_pick()`—this covers
   Memory Hub and any other async client submitting at `normal` or `idle_only` priority.
 - **Not blocked.** `high` priority async jobs and interactive `chat` requests are still allowed.
-- **Starvation guard (`jobs.omp_max_defer_s`, default `600`).** Once a queued job has waited at least
+- **Starvation guard (`jobs.omp_max_defer_s`, default `1800`).** Once a queued job has waited at least
   `omp_max_defer_s` seconds since creation, it is allowed to run even if OMP is still active.
 
 ## Settings (`config.json`, all optional)
@@ -59,8 +59,8 @@ session to protect its KV prefix cache between tool calls:
   "backoff_base_s": 30,
   "backoff_cap_s": 900,
   "timeout_s": 900,
-  "omp_grace_s": 120,
-  "omp_max_defer_s": 600
+  "omp_grace_s": 600,
+  "omp_max_defer_s": 1800
 }
 ```
 
