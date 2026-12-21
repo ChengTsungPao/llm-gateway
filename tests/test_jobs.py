@@ -407,7 +407,7 @@ async def test_omp_protection_defers_normal_and_idle_but_allows_high_and_respect
         ran.append(job["body"]["n"])
         return OK
 
-    q = make(tmp_path, runner, protect_omp=lambda: protected["v"], max_defer_s=0.15)
+    q = make(tmp_path, runner, protect_omp=lambda: protected["v"], max_defer_s=60)
     q.start()
     normal = q.submit({"n": "normal"}, model="m", priority="normal")
     idle = q.submit({"n": "idle"}, model="m", priority="idle_only")
@@ -419,6 +419,9 @@ async def test_omp_protection_defers_normal_and_idle_but_allows_high_and_respect
     assert q.get(idle["id"])["status"] == "queued"
 
     # Past max_defer_s: starvation guard lets normal/idle_only run even while OMP is still active
+    with q._lock:
+        q._db.execute("UPDATE jobs SET created = created - 120 WHERE id IN (?, ?)", (normal["id"], idle["id"]))
+    q._wake.set()
     await finished(q, normal["id"])
     await finished(q, idle["id"])
     assert ran == ["high", "normal", "idle"]
