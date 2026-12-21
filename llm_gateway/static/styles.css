@@ -345,6 +345,9 @@ details.think div { white-space: pre-wrap; margin-top: 4px; }
 }
 
 .latency { min-width: 0; overflow-x: auto; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.latency-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.latency-link { font-size: .75rem; color: var(--accent); text-decoration: none; padding: 1px 7px; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+.latency-link:hover { background: var(--surface-2); }
 .latency table { width: 100%; border-collapse: collapse; white-space: nowrap; }
 .latency caption { text-align: left; padding: 6px 0; color: var(--muted); }
 .latency :is(th, td) { padding: 4px 6px; text-align: right; border-bottom: 1px solid var(--line); }
