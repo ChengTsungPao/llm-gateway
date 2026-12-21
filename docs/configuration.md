@@ -109,9 +109,11 @@ Clients can tag requests with `X-LLM-Gateway-Source` (`chat`, `agent`, `omp`, or
 
 ## Request latency and cache metrics
 
-Every request executed through `ModelManager` is wrapped by `speed.Timed` and appended to an in-memory
-ring buffer (last 100 requests, metadata only—no prompts or completions stored):
+Every request executed through `ModelManager` is wrapped by `speed.Timed` and saved to `jobs.db`
+(`request_latency`, retained for 7 days, metadata only—no prompts or completions stored). The latest
+300 entries are kept ready in memory and reloaded on restart:
 
+- `GET /latency` serves a styled table view of the latest 300 replies.
 - `GET /api/latency` returns `{"recent": [...], "omp": {"active": bool, "remaining_s": float}}`.
 - `GET /api/status` includes the latest 5 entries in `recent_latency` plus `omp` protection settings and countdown.
 

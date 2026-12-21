@@ -96,3 +96,19 @@ async def test_timed_records_recent_latency_and_tokens(tmp_path):
     assert rec["prefill_ms"] == 120.5 and rec["decode_tps"] == 58.2
     assert rec["input_tokens"] == 1000 and rec["output_tokens"] == 60
     assert rec["cached_tokens"] == 950 and rec["reasoning_tokens"] == 20
+
+
+def test_latency_persists_across_restarts_and_prunes_old_rows(tmp_path):
+    import time
+    db = tmp_path / "jobs.db"
+    now = time.time()
+    log1 = SpeedLog(db)
+    log1.record_latency({"at": now - 8 * 86400, "source": "api", "model": "old", "queue_ms": 0})
+    log1.record_latency({"at": now - 10, "source": "omp", "model": "m1", "queue_ms": 5, "cached_tokens": 90})
+    log1.record_latency({"at": now, "source": "chat", "model": "m2", "queue_ms": 1, "cached_tokens": 10})
+
+    # Reopen SpeedLog (simulates container restart/rebuild): old row pruned, recent rows reloaded newest-first
+    log2 = SpeedLog(db)
+    assert [r["model"] for r in log2.recent] == ["m2", "m1"]
+    assert log2.recent[1]["cached_tokens"] == 90
+    assert log2.recent.maxlen == 300

@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import AsyncIterator
 
 KEEP_DAYS = 90
+LATENCY_KEEP_DAYS = 7    # per-request latency/cache rows kept locally in jobs.db
+LATENCY_UI_LIMIT = 300   # latest rows loaded into memory and returned by /api/latency
 MIN_TOKENS = 50          # shorter replies are counted but left out of the statistics: their speed is mostly start-up
 HIST_STEP = 5            # tok/s per histogram bar
 MAX_POINTS = 500         # newest points per model sent for the over-time chart
@@ -26,7 +28,17 @@ CREATE TABLE IF NOT EXISTS request_speed (at REAL NOT NULL, model TEXT NOT NULL,
                                           prompt_tokens INTEGER, output_tokens INTEGER,
                                           decode_tps REAL, prompt_tps REAL, prompt_ms REAL);
 CREATE INDEX IF NOT EXISTS request_speed_at ON request_speed (at);
+CREATE TABLE IF NOT EXISTS request_latency (
+    at REAL NOT NULL, source TEXT, model TEXT NOT NULL,
+    queue_ms INTEGER, prefill_ms REAL, ttft_ms INTEGER, visible_ms INTEGER, total_ms INTEGER,
+    decode_tps REAL, input_tokens INTEGER, output_tokens INTEGER,
+    cached_tokens INTEGER, reasoning_tokens INTEGER
+);
+CREATE INDEX IF NOT EXISTS request_latency_at ON request_latency (at);
 """
+
+LATENCY_COLS = ("at", "source", "model", "queue_ms", "prefill_ms", "ttft_ms", "visible_ms", "total_ms",
+                "decode_tps", "input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
 
 
 def _num(v) -> float | None:
@@ -44,11 +56,32 @@ class SpeedLog:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
-        self.recent = deque(maxlen=100)
+        self.recent = deque(maxlen=LATENCY_UI_LIMIT)
         self._lock = threading.Lock()
+        self._last_prune = time.time()
         with self._lock:
             self._db.executescript(SCHEMA)
-            self._db.execute("DELETE FROM request_speed WHERE at < ?", (time.time() - KEEP_DAYS * 86400,))
+            now = time.time()
+            self._db.execute("DELETE FROM request_speed WHERE at < ?", (now - KEEP_DAYS * 86400,))
+            self._db.execute("DELETE FROM request_latency WHERE at < ?", (now - LATENCY_KEEP_DAYS * 86400,))
+            rows = self._db.execute(
+                f"SELECT {', '.join(LATENCY_COLS)} FROM request_latency ORDER BY at DESC LIMIT ?",
+                (LATENCY_UI_LIMIT,),
+            ).fetchall()
+            for r in rows:
+                self.recent.append(dict(zip(LATENCY_COLS, r)))
+
+    def record_latency(self, entry: dict) -> None:
+        self.recent.appendleft(entry)
+        now = time.time()
+        with self._lock:
+            self._db.execute(
+                f"INSERT INTO request_latency ({', '.join(LATENCY_COLS)}) VALUES ({','.join('?' * len(LATENCY_COLS))})",
+                tuple(entry.get(c) for c in LATENCY_COLS),
+            )
+            if now - self._last_prune > 3600:
+                self._db.execute("DELETE FROM request_latency WHERE at < ?", (now - LATENCY_KEEP_DAYS * 86400,))
+                self._last_prune = now
 
     def record(self, model: str, source: str, reply: dict) -> None:
         """reply: a chat.completion or its last stream chunk (the one with `timings` / `usage`)."""
@@ -129,7 +162,7 @@ class Timed:
             return value if type(value) is int and value >= 0 else None
         def elapsed(at):
             return max(0, round(1000 * (at - self._arrival))) if at is not None else None
-        self._log.recent.appendleft({
+        self._log.record_latency({
             "at": time.time(), "source": self._source, "model": self._model,
             "queue_ms": self._queue_ms, "ttft_ms": elapsed(first), "visible_ms": elapsed(visible),
             "total_ms": elapsed(time.time()), "prefill_ms": _num(timing.get("prompt_ms")),

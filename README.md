@@ -128,7 +128,7 @@ scripts\engines.ps1 start qwen4-35b-a3b-iq4xs-256k-strata
 | POST | `/v1/responses` | OpenAI Responses (Codex), stateless |
 | POST | `/v1/async/chat/completions` | Persistent background job queue (`GET /v1/jobs/{id}`, `/v1/jobs/stats`) |
 | GET | `/api/status` | Loaded model, GPU queue, OMP protection, recent latency, CPU/RAM/GPU/VRAM |
-| GET | `/api/latency` | Last 100 replies' queue/prefill/TTFT/visible latency, decode tok/s, and cached tokens |
+| GET | `/api/latency` | Latest 300 replies' queue/prefill/TTFT/answer latency, decode tok/s, and cached tokens (persisted 7 days in `jobs.db`; HTML view at `/latency`) |
 | GET | `/api/speed?days=7` | Historical per-model real-use speed stats from `jobs.db` |
 | POST | `/api/activate`, `/api/unload` | Preload a model or release the GPU (`?force=true` stops immediately) |
 
