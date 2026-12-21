@@ -5,6 +5,8 @@ send `timings`; the Ollama backend fills in the same fields). Stored in jobs.db,
 rows older than KEEP_DAYS are deleted.
 """
 
+from collections import deque
+
 import json
 import math
 import sqlite3
@@ -42,6 +44,7 @@ class SpeedLog:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
+        self.recent = deque(maxlen=100)
         self._lock = threading.Lock()
         with self._lock:
             self._db.executescript(SCHEMA)
@@ -110,24 +113,65 @@ def last_timings(tail: bytes) -> dict | None:
 class Timed:
     """A backend whose replies are recorded in a SpeedLog; everything else passes through."""
 
-    TAIL = 16384   # bytes of a stream kept to find its final chunk
-
-    def __init__(self, backend, log: SpeedLog, model: str, source: str):
+    def __init__(self, backend, log: SpeedLog, model: str, source: str,
+                 created: float | None = None, started: float | None = None):
+        self._arrival = created or time.time()
+        self._queue_ms = max(0, round(1000 * ((started or self._arrival) - self._arrival)))
         self._backend, self._log, self._model, self._source = backend, log, model, source
 
     def __getattr__(self, name):
         return getattr(self._backend, name)
 
+    def _record(self, reply, first=None, visible=None):
+        usage = reply.get("usage") or {}
+        timing = reply.get("timings") or {}
+        def count(value):
+            return value if type(value) is int and value >= 0 else None
+        def elapsed(at):
+            return max(0, round(1000 * (at - self._arrival))) if at is not None else None
+        self._log.recent.appendleft({
+            "at": time.time(), "source": self._source, "model": self._model,
+            "queue_ms": self._queue_ms, "ttft_ms": elapsed(first), "visible_ms": elapsed(visible),
+            "total_ms": elapsed(time.time()), "prefill_ms": _num(timing.get("prompt_ms")),
+            "decode_tps": _num(timing.get("predicted_per_second")),
+            "input_tokens": count(usage.get("prompt_tokens")),
+            "output_tokens": count(usage.get("completion_tokens")),
+            "cached_tokens": count((usage.get("prompt_tokens_details") or {}).get("cached_tokens")),
+            "reasoning_tokens": count((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")),
+        })
+        self._log.record(self._model, self._source, reply)
+
     async def chat(self, body: dict) -> dict:
         d = await self._backend.chat(body)
-        self._log.record(self._model, self._source, d)
+        self._record(d)
         return d
 
     async def chat_stream(self, body: dict) -> AsyncIterator[bytes]:
-        tail = b""
+        pending = b""
+        first = visible = None
+        stats = {}
         async for piece in self._backend.chat_stream(body):
-            tail = (tail + piece)[-self.TAIL:]
+            lines = (pending + piece).split(b"\n")
+            pending = lines.pop()[-65536:]
+            for line in lines:
+                if not line.startswith(b"data:"):
+                    continue
+                try:
+                    chunk = json.loads(line[5:])
+                except ValueError:
+                    continue
+                if not isinstance(chunk, dict):
+                    continue
+                for key in ("timings", "usage"):
+                    if isinstance(chunk.get(key), dict) and chunk[key]:
+                        stats[key] = chunk[key]
+                if visible is not None or not chunk.get("choices"):
+                    continue
+                delta = chunk["choices"][0].get("delta") or {}
+                text = delta.get("content")
+                if first is None and (text or delta.get("reasoning_content") or delta.get("reasoning") or delta.get("tool_calls")):
+                    first = time.time()
+                if isinstance(text, str) and text.strip():
+                    visible = time.time()
             yield piece
-        final = last_timings(tail)
-        if final:
-            self._log.record(self._model, self._source, final)
+        self._record(stats, first, visible)

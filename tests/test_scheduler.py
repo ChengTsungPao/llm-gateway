@@ -164,3 +164,35 @@ async def test_release_now_frees_the_gpu_while_a_lease_holds_it(m):
     snap = m.snapshot()
     assert (snap["active"], snap["status"], snap["leases"]) == (None, "idle", [])
     assert Fake.log == ["load small", "unload small"]
+
+
+async def test_omp_priority_ahead_of_api_behind_chat(m):
+    order = []
+    holder = asyncio.create_task(call(m, "small", order, "holder", hold=0.05, source="api"))
+    await tick()
+    api_req = asyncio.create_task(call(m, "small", order, "api", source="api"))
+    omp_req = asyncio.create_task(call(m, "small", order, "omp", source="omp"))
+    chat_req = asyncio.create_task(call(m, "small", order, "chat", source="chat"))
+    await asyncio.gather(holder, api_req, omp_req, chat_req)
+    assert order == ["holder", "chat", "omp", "api"]
+
+
+async def test_omp_protection_grace_window(tmp_path):
+    Fake.log = []
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"profiles": PROFILES, "jobs": {"omp_grace_s": 5}}))
+    m = ModelManager(load_config(p), Fake)
+    assert not m.protect_omp()
+    async with m.use("small", source="omp"):
+        assert m.omp_protection()["active"] is True
+        assert m.protect_omp() is True
+    guard = m.omp_protection()
+    assert guard["active"] is False and guard["remaining_s"] > 0
+    assert m.protect_omp() is True
+
+    p2 = tmp_path / "config_off.json"
+    p2.write_text(json.dumps({"profiles": PROFILES, "jobs": {"omp_grace_s": 0}}))
+    m2 = ModelManager(load_config(p2), Fake)
+    async with m2.use("small", source="omp"):
+        assert m2.protect_omp() is False
+    assert m2.protect_omp() is False

@@ -37,6 +37,14 @@
     "mcp_servers": {},
     "max_running": 1
   },
+  "jobs": {
+    "max_attempts": 5,
+    "backoff_base_s": 30,
+    "backoff_cap_s": 900,
+    "timeout_s": 900,
+    "omp_grace_s": 120,
+    "omp_max_defer_s": 600
+  },
   "profiles": [
     {
       "id": "qwen3-8b-q4km-32k-ollama",

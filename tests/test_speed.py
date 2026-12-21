@@ -62,3 +62,37 @@ async def test_timed_records_chat_and_stream(tmp_path):
     pieces = [p async for p in t.chat_stream({})]
     assert b"".join(pieces).endswith(b"[DONE]\n\n")
     assert [p[1] for p in log.summary(1)["models"]["m"]["points"]] == [44.0, 52.0]
+
+
+async def test_timed_records_recent_latency_and_tokens(tmp_path):
+    class RichStreamBackend:
+        async def chat_stream(self, body):
+            chunks = [
+                {"choices": [{"delta": {"reasoning_content": "thinking..."}}]},
+                {"choices": [{"delta": {"content": "hello"}}]},
+                {
+                    "choices": [{"delta": {}, "finish_reason": "stop"}],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 60,
+                        "prompt_tokens_details": {"cached_tokens": 950},
+                        "completion_tokens_details": {"reasoning_tokens": 20},
+                    },
+                    "timings": {"prompt_ms": 120.5, "predicted_n": 60, "predicted_per_second": 58.2},
+                },
+            ]
+            for ch in chunks:
+                yield b"data: " + json.dumps(ch).encode() + b"\n\n"
+            yield b"data: [DONE]\n\n"
+
+    log = SpeedLog(tmp_path / "jobs.db")
+    t = Timed(RichStreamBackend(), log, "qwen4", "omp", created=100.0, started=100.25)
+    _ = [p async for p in t.chat_stream({})]
+    rec = log.recent[0]
+    assert rec["source"] == "omp" and rec["model"] == "qwen4"
+    assert rec["queue_ms"] == 250
+    assert rec["ttft_ms"] is not None and rec["visible_ms"] is not None
+    assert rec["visible_ms"] >= rec["ttft_ms"]
+    assert rec["prefill_ms"] == 120.5 and rec["decode_tps"] == 58.2
+    assert rec["input_tokens"] == 1000 and rec["output_tokens"] == 60
+    assert rec["cached_tokens"] == 950 and rec["reasoning_tokens"] == 20

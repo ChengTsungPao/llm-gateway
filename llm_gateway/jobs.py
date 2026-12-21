@@ -100,7 +100,8 @@ def classify(exc: BaseException) -> tuple[bool, str]:
 class JobQueue:
     def __init__(self, path: Path, runner: Runner, is_idle: Callable[[], bool], *, max_attempts: int = 5,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, timeout_s: float = 900.0,
-                 poll_s: float = 2.0, keep_days: float = 7.0):
+                 poll_s: float = 2.0, keep_days: float = 7.0,
+                 protect_omp: Callable[[], bool] | None = None, max_defer_s: float = 600):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -113,6 +114,7 @@ class JobQueue:
         have_daily = {r["name"] for r in self._db.execute("PRAGMA table_info(daily)")}
         if "cached" not in have_daily:
             self._db.execute("ALTER TABLE daily ADD COLUMN cached INTEGER NOT NULL DEFAULT 0")
+        self.protect_omp, self.max_defer_s = protect_omp, max_defer_s
         self.runner, self.is_idle = runner, is_idle
         self.max_attempts, self.backoff_base_s, self.backoff_cap_s = max_attempts, backoff_base_s, backoff_cap_s
         self.timeout_s, self.poll_s, self.keep_days = timeout_s, poll_s, keep_days
@@ -286,7 +288,7 @@ class JobQueue:
     def _sleep_s(self) -> float:
         with self._lock:
             nxt = self._db.execute("SELECT MIN(next_run_at) FROM jobs WHERE status='queued'").fetchone()[0]
-        return self.poll_s if nxt is None else max(0.05, min(self.poll_s, nxt - time.time()))
+        return self.poll_s if nxt is None or nxt <= time.time() else max(0.05, min(self.poll_s, nxt - time.time()))
 
     def _pick(self) -> sqlite3.Row | None:
         now = time.time()
@@ -295,7 +297,10 @@ class JobQueue:
             foreground_waiting = self._db.execute(
                 "SELECT COUNT(*) FROM jobs WHERE status='queued' AND priority IN ('high','normal')").fetchone()[0]
         rows.sort(key=lambda r: (RANK[r["priority"]], r["created"]))
+        protected = self.protect_omp and self.protect_omp()
         for row in rows:
+            if protected and row["priority"] != "high" and now - row["created"] < self.max_defer_s:
+                continue
             if row["priority"] != "idle_only":
                 return row
             # background scavenging gives way to everything: no high/normal job anywhere (even one that is
