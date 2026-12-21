@@ -107,6 +107,46 @@ ring buffer (last 100 requests, metadata only—no prompts or completions stored
 Fields recorded per request: `at`, `source`, `model`, `queue_ms`, `prefill_ms`, `ttft_ms`, `visible_ms`,
 `total_ms`, `decode_tps`, `input_tokens`, `output_tokens`, `cached_tokens`, and `reasoning_tokens`.
 
+## Client setup (Claude Code, Codex, oh-my-pi)
+
+Claude Code (~20K) and Codex (~13K) have large system prompts and tool definitions, so use at least a
+64K profile (e.g. `qwen3.5-9b-q4km-64k-ollama` or `qwen4-35b-a3b-iq4xs-256k-strata`).
+
+```bash
+# Claude Code
+ANTHROPIC_BASE_URL=http://127.0.0.1:8790
+ANTHROPIC_AUTH_TOKEN=local
+ANTHROPIC_MODEL=qwen3.5-9b-q4km-64k-ollama
+ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen3.5-9b-q4km-64k-ollama
+CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536
+CLAUDE_CODE_MAX_OUTPUT_TOKENS=8192
+CLAUDE_CODE_ATTRIBUTION_HEADER=0
+```
+
+```toml
+# Codex: ~/.codex/config.toml (on Windows: --sandbox danger-full-access)
+model = "qwen3.5-9b-q4km-64k-ollama"
+model_provider = "llmgw"
+model_context_window = 65536
+[model_providers.llmgw]
+name = "llm-gateway"
+base_url = "http://127.0.0.1:8790/v1"
+wire_api = "responses"
+```
+
+```yaml
+# oh-my-pi: ~/.omp/agent/models.yml
+providers:
+  llm-gateway:
+    baseUrl: http://127.0.0.1:8790/v1
+    api: openai-completions
+    auth: none
+    headers:
+      X-LLM-Gateway-Source: omp
+    compat: {supportsDeveloperRole: false, supportsReasoningEffort: false}
+    models: [{id: qwen4-35b-a3b-iq4xs-256k-strata, contextWindow: 262144}]
+```
+
 ## Where the models come from
 
 - Ollama profiles use the Ollama tag shown in the UI.
