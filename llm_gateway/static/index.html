@@ -202,16 +202,19 @@
 
         <div class="set-card">
           <h2>Session protection</h2>
-          <p class="set-desc">Choose which harness sources defer <code>normal</code> and <code>idle_only</code> background jobs while active or within the grace window.</p>
-          <div class="protect-checks" id="protectChecks">
-            <label><input type="checkbox" value="omp"> omp</label>
-            <label><input type="checkbox" value="claude-code"> claude-code</label>
-            <label><input type="checkbox" value="codex"> codex</label>
-            <label><input type="checkbox" value="agent"> agent</label>
-          </div>
+          <p class="set-desc">Choose which harness defers <code>normal</code> and <code>idle_only</code> background jobs while active or within the grace window.</p>
           <div class="set-row">
-            <label for="setCustomSources">Extra sources <small>(comma-separated)</small></label>
-            <input id="setCustomSources" type="text" placeholder="e.g. opencode, cursor" autocomplete="off" spellcheck="false">
+            <label for="setProtectedHarness">Protected harness</label>
+            <select id="setProtectedHarness">
+              <option value="omp">omp (oh-my-pi)</option>
+              <option value="claude-code">claude-code (Claude Code)</option>
+              <option value="codex">codex (Codex)</option>
+              <option value="opencode">opencode (OpenCode)</option>
+              <option value="cline">cline (Cline)</option>
+              <option value="aider">aider (Aider)</option>
+              <option value="agent">agent (Gateway Agent)</option>
+              <option value="off">off (disabled)</option>
+            </select>
           </div>
           <div class="set-row">
             <label for="setOmpGrace">Grace window (seconds) <small>0 = disabled</small></label>
