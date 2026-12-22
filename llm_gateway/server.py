@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import shutil
 import subprocess
 import time
@@ -71,14 +72,14 @@ def create_app(cfg: Config) -> FastAPI:
     compactor = Compactor()
     gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
     thinking_levels = ("off", "low", "medium", "high", "default")
+    source_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
     default_settings = {
-        "thinking_omp": "low",
-        "thinking_async": "default",
-        "thinking_api": "default",
+        "default_thinking": "low",
+        "protected_sources": ["omp"],
         "omp_grace_s": cfg.jobs.omp_grace_s,
         "omp_max_defer_s": cfg.jobs.omp_max_defer_s,
     }
-    runtime_settings = dict(default_settings)
+    runtime_settings = {**default_settings, "protected_sources": list(default_settings["protected_sources"])}
     # The agent calls this same server's /v1 API, like any other client would.
     runtime = AgentRuntime(cfg.agent, f"http://127.0.0.1:{cfg.port}/v1", cfg.api_key)
     context_of = {p.id: p.context for p in cfg.profiles}
@@ -124,13 +125,17 @@ def create_app(cfg: Config) -> FastAPI:
         if auth != f"Bearer {cfg.api_key}" and request.headers.get("x-api-key") != cfg.api_key:
             raise HTTPException(401, "missing or wrong API key (Authorization: Bearer <key>)")
 
-    def caller(request: Request) -> dict:
-        """Who is asking, for the scheduler (manager.py): the source (chat | agent | api), an agent
-        task's lease, and a request id the UI uses to find its own place in the queue."""
+    def normalize_source(raw: str | None, fallback: str = "api") -> str:
+        s = (raw or "").strip().lower()
+        return s if source_re.match(s) else fallback
+
+    def caller(request: Request, default_source: str = "api") -> dict:
+        """Who is asking, for the scheduler (manager.py): any valid harness source name (chat, agent,
+        omp, claude-code, codex, ...), an optional lease, and a request id for queue tracking."""
         h = request.headers
-        source = h.get("x-llm-gateway-source", "api")
-        source = source if source in ("chat", "agent", "omp") else "api"
-        return {"source": source, "lease": (h.get("x-llm-gateway-lease") or None) if source == "agent" else None,
+        source = normalize_source(h.get("x-llm-gateway-source"), default_source)
+        lease = (h.get("x-llm-gateway-lease") or None) if source not in ("chat", "api") else None
+        return {"source": source, "lease": lease,
                 "request_id": h.get("x-llm-gateway-request-id") or uuid.uuid4().hex}
 
     def queue_beat(request_id: str):
@@ -166,20 +171,46 @@ def create_app(cfg: Config) -> FastAPI:
                 key = item.get("lease") or item.get("id")
                 if key in titles:
                     item["title"] = titles[key]
-        return {**snap, "omp": {**manager.omp_protection(), "grace_s": runtime_settings["omp_grace_s"],
-                                   "max_defer_s": runtime_settings["omp_max_defer_s"],
-                                   "thinking": runtime_settings["thinking_omp"]},
+        prot = {**manager.session_protection(), "grace_s": runtime_settings["omp_grace_s"],
+                "max_defer_s": runtime_settings["omp_max_defer_s"],
+                "thinking": runtime_settings["default_thinking"]}
+        return {**snap, "protection": prot, "omp": prot,
                 "recent_latency": list(speed.recent)[:5], "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
 
+    def sync_manager_protection() -> None:
+        manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
+        manager.protected_sources = set(runtime_settings["protected_sources"])
+        jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
+        if manager.omp_grace_s == 0 or not manager.protected_sources:
+            manager._omp_until = 0.0
+            manager._protect_owner = None
+        elif manager._protect_owner and manager._protect_owner not in manager.protected_sources:
+            manager._omp_until = 0.0
+            manager._protect_owner = None
+
     def apply_settings(values: dict) -> dict:
         updated: dict = {}
-        for key in ("thinking_omp", "thinking_async", "thinking_api"):
-            if key in values:
-                val = str(values[key]).strip().lower()
-                if val not in thinking_levels:
-                    raise HTTPException(400, f"{key} must be one of {list(thinking_levels)}")
-                updated[key] = val
+        think_val = values.get("default_thinking", values.get("thinking_omp"))
+        if think_val is not None:
+            val = str(think_val).strip().lower()
+            if val not in thinking_levels:
+                raise HTTPException(400, f"default_thinking must be one of {list(thinking_levels)}")
+            updated["default_thinking"] = val
+        if "protected_sources" in values:
+            raw_list = values["protected_sources"]
+            if isinstance(raw_list, str):
+                raw_list = [x.strip() for x in raw_list.split(",") if x.strip()]
+            if not isinstance(raw_list, list):
+                raise HTTPException(400, "protected_sources must be a list of source names")
+            cleaned: list[str] = []
+            for item in raw_list:
+                s = str(item).strip().lower()
+                if not source_re.match(s):
+                    raise HTTPException(400, f"invalid source name {item!r} (use lowercase a-z, 0-9, -, _)")
+                if s not in cleaned:
+                    cleaned.append(s)
+            updated["protected_sources"] = cleaned
         for key in ("omp_grace_s", "omp_max_defer_s"):
             if key in values:
                 try:
@@ -191,15 +222,12 @@ def create_app(cfg: Config) -> FastAPI:
                 updated[key] = n
         if updated:
             runtime_settings.update(updated)
-            manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
-            jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
-            if manager.omp_grace_s == 0:
-                manager._omp_until = 0.0
+            sync_manager_protection()
             jobs.save_settings(updated)
         return dict(runtime_settings)
 
-    def apply_thinking_default(body: dict, profile, key: str) -> None:
-        effort = str(runtime_settings.get(key, "default"))
+    def apply_thinking_default(body: dict, profile) -> None:
+        effort = str(runtime_settings.get("default_thinking", "default"))
         if profile.engine == "strata" and "think" not in body and effort != "default":
             body.setdefault("reasoning_effort", effort)
 
@@ -215,11 +243,8 @@ def create_app(cfg: Config) -> FastAPI:
     async def reset_settings():
         jobs.clear_settings()
         runtime_settings.clear()
-        runtime_settings.update(default_settings)
-        manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
-        jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
-        if manager.omp_grace_s == 0:
-            manager._omp_until = 0.0
+        runtime_settings.update({**default_settings, "protected_sources": list(default_settings["protected_sources"])})
+        sync_manager_protection()
         return {"settings": dict(runtime_settings)}
 
     @app.post("/api/omp/thinking", dependencies=[Depends(require_key)])
@@ -227,12 +252,61 @@ def create_app(cfg: Config) -> FastAPI:
         effort = str(payload.get("effort", "")).strip().lower()
         if effort not in thinking_levels:
             raise HTTPException(400, f"effort must be one of {list(thinking_levels)}")
-        apply_settings({"thinking_omp": effort})
+        apply_settings({"default_thinking": effort})
         return {"effort": effort}
+
+    @app.get("/api/help", dependencies=[Depends(require_key)])
+    async def api_help():
+        """Self-describing guide to gateway headers, extra request fields, endpoints, and active settings."""
+        return {
+            "service": "llm-gateway",
+            "docs_ui": "/docs",
+            "latency_ui": "/latency",
+            "headers": {
+                "X-LLM-Gateway-Source": {
+                    "description": "Identify the calling harness or client (lowercase a-z, 0-9, -, _). Protected sources get priority 1 and defer background async jobs.",
+                    "examples": ["omp", "claude-code", "codex", "opencode", "chat", "agent", "api"],
+                    "defaults_by_endpoint": {
+                        "/v1/chat/completions": "api",
+                        "/v1/messages": "claude-code",
+                        "/v1/responses": "codex",
+                    },
+                },
+                "X-LLM-Gateway-Lease": {
+                    "description": "Optional session/task lease id to prevent other models from unloading the active model between tool calls.",
+                    "example": "omp-session-1",
+                },
+                "X-LLM-Gateway-Request-Id": {
+                    "description": "Optional client request id for tracking queue position in SSE heartbeats.",
+                },
+            },
+            "extra_body_fields": {
+                "reasoning_effort": "off | low | medium | high (explicit request always wins over gateway default_thinking)",
+                "think": "true | false (translated to reasoning_effort=off on Strata or chat_template_kwargs on llama.cpp)",
+                "auto_compact": "true | false (default true; summarizes older messages when context overflows)",
+                "priority": "high | normal | idle_only (/v1/async/chat/completions only)",
+                "dedup_key": "Idempotency key for /v1/async/chat/completions",
+                "timeout_s": "Generation timeout in seconds for /v1/async/chat/completions (queue wait excluded)",
+            },
+            "active_settings": dict(runtime_settings),
+            "endpoints": {
+                "POST /v1/chat/completions": "OpenAI Chat Completions (stream, tools)",
+                "POST /v1/messages": "Anthropic Messages API (Claude Code)",
+                "POST /v1/responses": "OpenAI Responses API (Codex, stateless)",
+                "POST /v1/async/chat/completions": "Persistent background job queue (Memory Hub)",
+                "GET /v1/models": "Available model profiles and active model",
+                "GET /api/status": "Loaded model, GPU queue, protection state, recent latency, hardware meters",
+                "GET /api/latency": "Latest 300 replies (persisted 7 days in jobs.db)",
+                "GET /api/settings": "Read active runtime settings (POST /api/settings to update, POST /api/settings/reset to restore)",
+                "GET /api/help": "This self-describing API guide",
+            },
+        }
 
     @app.get("/api/latency", dependencies=[Depends(require_key)])
     async def latency():
-        return {"recent": list(speed.recent), "omp": manager.omp_protection()}
+        prot = {**manager.session_protection(), "grace_s": runtime_settings["omp_grace_s"],
+                "max_defer_s": runtime_settings["omp_max_defer_s"]}
+        return {"recent": list(speed.recent), "protection": prot, "omp": prot}
 
     @app.get("/latency")
     async def latency_page():
@@ -308,7 +382,7 @@ def create_app(cfg: Config) -> FastAPI:
         async with manager.use(profile.id, source=job["source"], request_id=job["id"]) as backend:
             mark_running()
             body = dict(job["body"], model=profile.id, stream=False)
-            apply_thinking_default(body, profile, "thinking_async")
+            apply_thinking_default(body, profile)
             body, _ = await fit_context(backend, profile, body)
             return await asyncio.wait_for(backend.chat(body), job["timeout_s"])
 
@@ -319,19 +393,23 @@ def create_app(cfg: Config) -> FastAPI:
 
     jobs = JobQueue(cfg.jobs.db, run_job, gpu_idle, max_attempts=cfg.jobs.max_attempts,
                     backoff_base_s=cfg.jobs.backoff_base_s, backoff_cap_s=cfg.jobs.backoff_cap_s,
-                    timeout_s=cfg.jobs.timeout_s, protect_omp=manager.protect_omp,
+                    timeout_s=cfg.jobs.timeout_s, protect_omp=manager.protect_session,
                     max_defer_s=cfg.jobs.omp_max_defer_s)
     # Load persisted UI settings overrides from jobs.db (survives container rebuilds)
     saved = jobs.get_settings()
     if saved:
-        for k in ("thinking_omp", "thinking_async", "thinking_api"):
-            if saved.get(k) in thinking_levels:
-                runtime_settings[k] = saved[k]
+        dt = saved.get("default_thinking", saved.get("thinking_omp"))
+        if dt in thinking_levels:
+            runtime_settings["default_thinking"] = dt
+        ps = saved.get("protected_sources")
+        if isinstance(ps, list):
+            runtime_settings["protected_sources"] = [
+                str(x).strip().lower() for x in ps if source_re.match(str(x).strip().lower())
+            ]
         for k in ("omp_grace_s", "omp_max_defer_s"):
             if isinstance(saved.get(k), int) and 0 <= saved[k] <= 86400:
                 runtime_settings[k] = saved[k]
-        manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
-        jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
+        sync_manager_protection()
 
     @app.post("/v1/async/chat/completions", dependencies=[Depends(require_key)], status_code=202)
     async def async_chat(body: dict):
@@ -399,10 +477,7 @@ def create_app(cfg: Config) -> FastAPI:
                 raise HTTPException(400, "no 'model' given and no model is active")
             profile = profile_or_404(model_id)
             who = caller(request)
-            if who["source"] == "omp":
-                apply_thinking_default(body, profile, "thinking_omp")
-            elif who["source"] == "api":
-                apply_thinking_default(body, profile, "thinking_api")
+            apply_thinking_default(body, profile)
         except Exception:
             jobs.record_failed()
             raise
@@ -500,10 +575,11 @@ def create_app(cfg: Config) -> FastAPI:
                 return anthropic_error(404, "not_found_error", f"unknown model '{body.get('model')}'. "
                                        f"Set ANTHROPIC_MODEL to one of: {model_list}")
             chat = anthropic.to_chat(body, profile.id)
+            apply_thinking_default(chat, profile)
             size = prompt_size(chat)
             log.info("anthropic /v1/messages model=%s ~%d prompt tokens, %d messages, %d tools, stream=%s",
                      profile.id, size, len(chat["messages"]), len(chat.get("tools", [])), bool(body.get("stream")))
-            who = caller(request)
+            who = caller(request, default_source="claude-code")
         except Exception:
             jobs.record_failed()
             raise
@@ -563,11 +639,12 @@ def create_app(cfg: Config) -> FastAPI:
             if profile is None:
                 raise HTTPException(404, f"unknown model '{body.get('model')}'. Use one of: {model_list}")
             chat = responses.to_chat(body, profile.id)
+            apply_thinking_default(chat, profile)
             kinds = responses.tool_kinds(body)
             size = prompt_size(chat)
             log.info("responses /v1/responses model=%s ~%d prompt tokens, %d items, %d tools, stream=%s",
                      profile.id, size, len(body.get("input") or []), len(chat.get("tools", [])), bool(body.get("stream")))
-            who = caller(request)
+            who = caller(request, default_source="codex")
         except Exception:
             jobs.record_failed()
             raise

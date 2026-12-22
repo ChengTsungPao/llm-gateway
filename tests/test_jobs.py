@@ -530,22 +530,30 @@ def test_omp_default_reasoning_effort_and_latency_endpoint(tmp_path, monkeypatch
            json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "messages": [{"role": "user", "content": "hi"}]})
     assert "reasoning_effort" not in seen[-1]
 
-    # /api/settings hot-updates thinking_api, omp_grace_s, omp_max_defer_s and persists across restarts
-    assert c.post("/api/settings", json={"thinking_api": "off", "thinking_async": "low",
+    # /api/settings hot-updates default_thinking, protected_sources, omp_grace_s, omp_max_defer_s and persists
+    assert c.post("/api/settings", json={"default_thinking": "off", "protected_sources": ["claude-code", "opencode"],
                                          "omp_grace_s": 300, "omp_max_defer_s": 900}).status_code == 200
-    c.post("/v1/chat/completions",
+    c.post("/v1/chat/completions", headers={"X-LLM-Gateway-Source": "opencode"},
            json={"model": "qwen4-35b-a3b-iq4xs-256k-strata", "messages": [{"role": "user", "content": "hi"}]})
     assert seen[-1]["reasoning_effort"] == "off"
-    assert c.get("/api/status").json()["omp"]["grace_s"] == 300
+    prot = c.get("/api/status").json()["protection"]
+    assert prot["grace_s"] == 300 and prot["owner"] == "opencode" and prot["remaining_s"] > 0
+    assert sorted(prot["sources"]) == ["claude-code", "opencode"]
+
+    # /api/help describes headers, extra fields, and active settings
+    help_doc = c.get("/api/help").json()
+    assert "X-LLM-Gateway-Source" in help_doc["headers"]
+    assert help_doc["active_settings"]["default_thinking"] == "off"
+    assert help_doc["active_settings"]["protected_sources"] == ["claude-code", "opencode"]
 
     # New app instance reloads persisted settings from jobs.db
     c2 = TestClient(srv.create_app(load_config(tmp_path / "config.json")))
     s2 = c2.get("/api/settings").json()["settings"]
-    assert s2["thinking_api"] == "off" and s2["thinking_async"] == "low"
+    assert s2["default_thinking"] == "off" and s2["protected_sources"] == ["claude-code", "opencode"]
     assert s2["omp_grace_s"] == 300 and s2["omp_max_defer_s"] == 900
 
     # Reset restores defaults
     r_reset = c2.post("/api/settings/reset").json()["settings"]
-    assert r_reset["thinking_omp"] == "low" and r_reset["thinking_api"] == "default"
+    assert r_reset["default_thinking"] == "low" and r_reset["protected_sources"] == ["omp"]
     assert r_reset["omp_grace_s"] == 600 and r_reset["omp_max_defer_s"] == 1800
 
