@@ -47,10 +47,11 @@
   .mon-card small { color: var(--muted); font-size: .74rem; }
   .mon-card a { color: var(--accent); text-decoration: none; }
   .mon-card a:hover { text-decoration: underline; }
-  .src-list { display: grid; gap: 5px; margin-top: 2px; font-variant-numeric: tabular-nums; }
-  .src-row { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 8px; font-size: .78rem; }
+  .src-list { display: grid; grid-template-columns: auto auto auto auto; justify-content: start; align-items: center; column-gap: 14px; row-gap: 5px; margin-top: 2px; font-variant-numeric: tabular-nums; font-size: .78rem; }
+  .src-row { display: contents; }
+  .src-row > .src { justify-self: start; }
   .src-row .sr-n { color: var(--muted); }
-  .src-row .sr-p50 { color: var(--fg); font-weight: 600; text-align: right; }
+  .src-row .sr-p50 { color: var(--fg); font-weight: 600; }
 </style>
 </head>
 <body>
