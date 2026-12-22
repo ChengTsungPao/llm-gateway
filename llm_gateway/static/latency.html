@@ -92,9 +92,13 @@ async function load() {
     const r = await fetch("/api/latency", { headers });
     if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     const data = await r.json();
-    const g = data.omp || {};
-    const state = g.active ? "active" : g.remaining_s > 0 ? `${Math.ceil(g.remaining_s)}s left` : "idle";
-    document.getElementById("ompState").textContent = `omp protection, ${state}`;
+    const g = data.protection || data.omp || {};
+    const srcs = g.sources || [];
+    const label = (!g.grace_s || !srcs.length) ? "session protection, off"
+      : g.active ? `session protection (${g.owner || srcs[0]}), active`
+      : g.remaining_s > 0 ? `session protection (${g.owner || srcs[0]}), ${Math.ceil(g.remaining_s)}s left`
+      : `session protection (${srcs.join(", ")}), idle`;
+    document.getElementById("ompState").textContent = label;
     const list = data.recent || [];
     document.getElementById("summary").textContent =
       `Showing ${list.length} recent repl${list.length === 1 ? "y" : "ies"} (latest 300; stored locally in jobs.db for 7 days). Updated ${new Date().toLocaleTimeString([], { hour12: false })}.`;

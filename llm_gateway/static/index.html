@@ -155,6 +155,21 @@
         <input id="apiKey" type="password" autocomplete="off" placeholder="The server has an api_key; enter it here">
         <button type="button" class="primary" id="saveKey">Save</button>
       </div>
+      <div class="set-card api-guide">
+        <div class="latency-head">
+          <h2>Custom headers &amp; harness guide</h2>
+          <div class="set-actions">
+            <a class="latency-link" href="/api/help" target="_blank" rel="noopener">/api/help ↗</a>
+            <a class="latency-link" href="/docs" target="_blank" rel="noopener">Swagger /docs ↗</a>
+          </div>
+        </div>
+        <p class="set-desc">Tag requests with <code>X-LLM-Gateway-Source</code> so the gateway can identify your harness, apply session protection, and track per-harness latency. <code>/v1/messages</code> defaults to <code>claude-code</code> and <code>/v1/responses</code> defaults to <code>codex</code>.</p>
+        <div class="header-table">
+          <div><code>X-LLM-Gateway-Source</code><span>Harness name (e.g. <code>omp</code>, <code>claude-code</code>, <code>codex</code>, <code>opencode</code>). Protected sources get priority 1 and defer background jobs.</span></div>
+          <div><code>X-LLM-Gateway-Lease</code><span>Optional session/task id to keep the active model loaded between tool calls.</span></div>
+          <div><code>X-LLM-Gateway-Request-Id</code><span>Optional id for tracking queue position in SSE heartbeats.</span></div>
+        </div>
+      </div>
       <div class="endpoints" id="endpoints"></div>
     </div>
   </section>
@@ -171,31 +186,11 @@
       </div>
       <div class="settings-grid">
         <div class="set-card">
-          <h2>Thinking defaults</h2>
-          <p class="set-desc">Default <code>reasoning_effort</code> applied on Strata profiles when the client does not specify <code>reasoning_effort</code> or <code>think</code>.</p>
+          <h2>Thinking default</h2>
+          <p class="set-desc">Single default <code>reasoning_effort</code> applied on Strata profiles whenever the client omits <code>reasoning_effort</code> and <code>think</code>.</p>
           <div class="set-row">
-            <label for="setThinkOmp">OMP <small>(<code>X-LLM-Gateway-Source: omp</code>)</small></label>
-            <select id="setThinkOmp">
-              <option value="off">off</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="default">model default</option>
-            </select>
-          </div>
-          <div class="set-row">
-            <label for="setThinkAsync">Async jobs <small>(Memory Hub · <code>/v1/async/chat/completions</code>)</small></label>
-            <select id="setThinkAsync">
-              <option value="off">off</option>
-              <option value="low">low</option>
-              <option value="medium">medium</option>
-              <option value="high">high</option>
-              <option value="default">model default</option>
-            </select>
-          </div>
-          <div class="set-row">
-            <label for="setThinkApi">General API <small>(<code>/v1/chat/completions</code> without source)</small></label>
-            <select id="setThinkApi">
+            <label for="setDefaultThinking">Default thinking effort</label>
+            <select id="setDefaultThinking">
               <option value="off">off</option>
               <option value="low">low</option>
               <option value="medium">medium</option>
@@ -206,8 +201,18 @@
         </div>
 
         <div class="set-card">
-          <h2>OMP session protection</h2>
-          <p class="set-desc">Defers <code>normal</code> and <code>idle_only</code> background jobs while OMP is active or within the grace window to protect KV prefix cache.</p>
+          <h2>Session protection</h2>
+          <p class="set-desc">Choose which harness sources defer <code>normal</code> and <code>idle_only</code> background jobs while active or within the grace window.</p>
+          <div class="protect-checks" id="protectChecks">
+            <label><input type="checkbox" value="omp"> omp</label>
+            <label><input type="checkbox" value="claude-code"> claude-code</label>
+            <label><input type="checkbox" value="codex"> codex</label>
+            <label><input type="checkbox" value="agent"> agent</label>
+          </div>
+          <div class="set-row">
+            <label for="setCustomSources">Extra sources <small>(comma-separated)</small></label>
+            <input id="setCustomSources" type="text" placeholder="e.g. opencode, cursor" autocomplete="off" spellcheck="false">
+          </div>
           <div class="set-row">
             <label for="setOmpGrace">Grace window (seconds) <small>0 = disabled</small></label>
             <input id="setOmpGrace" type="number" min="0" max="86400" step="30">

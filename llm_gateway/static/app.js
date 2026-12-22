@@ -278,10 +278,16 @@ function jobRows() {
   }
   return rows.join("");
 }
+function formatProtection(guard) {
+  const sources = guard?.sources || [];
+  if (!guard?.grace_s || !sources.length) return "session protection, off";
+  if (guard.active) return `session protection (${guard.owner || sources[0]}), active`;
+  if (guard.remaining_s > 0) return `session protection (${guard.owner || sources[0]}), ${Math.ceil(guard.remaining_s)}s left`;
+  return `session protection (${sources.join(", ")}), idle`;
+}
 function renderQueue() {
-  const guard = status.omp;
-  const state = !guard?.grace_s ? "off" : guard.active ? "active" :
-    guard.remaining_s > 0 ? `${Math.ceil(guard.remaining_s)}s left` : "idle";
+  const guard = status.protection || status.omp;
+  const label = formatProtection(guard);
   const seconds = (ms) => ms == null ? "—" : (ms / 1000).toFixed(2);
   const rows = (status.recent_latency || []).map((r) => {
     const hit = r.input_tokens && r.cached_tokens != null ?
@@ -291,7 +297,7 @@ function renderQueue() {
       <td>${hit}</td><td>${r.reasoning_tokens ?? "—"}</td></tr>`;
   }).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
-    <div class="res-queue latency"><div class="latency-head"><strong>omp protection, ${state}</strong>
+    <div class="res-queue latency"><div class="latency-head"><strong>${esc(label)}</strong>
       <a class="latency-link" href="/latency" target="_blank" rel="noopener">Details ↗</a></div>
     ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th>
       <th>Prefill</th><th>TTFT</th><th>Answer</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
@@ -299,6 +305,7 @@ function renderQueue() {
 }
 
 // ── settings page ─────────────────────────────────────────────────────────
+const PRESET_SOURCES = new Set(["omp", "claude-code", "codex", "agent"]);
 let savedTimer = null;
 function flashSaved(msg = "Saved") {
   const el = $("#settingsSaved");
@@ -309,11 +316,18 @@ function flashSaved(msg = "Saved") {
 }
 function fillSettings(s) {
   if (!s) return;
-  $("#setThinkOmp").value = s.thinking_omp || "low";
-  $("#setThinkAsync").value = s.thinking_async || "default";
-  $("#setThinkApi").value = s.thinking_api || "default";
+  $("#setDefaultThinking").value = s.default_thinking || "low";
+  const srcs = Array.isArray(s.protected_sources) ? s.protected_sources : ["omp"];
+  const set = new Set(srcs);
+  document.querySelectorAll("#protectChecks input[type=checkbox]").forEach((cb) => { cb.checked = set.has(cb.value); });
+  $("#setCustomSources").value = srcs.filter((x) => !PRESET_SOURCES.has(x)).join(", ");
   $("#setOmpGrace").value = String(s.omp_grace_s ?? 600);
   $("#setOmpMaxDefer").value = String(s.omp_max_defer_s ?? 1800);
+}
+function readProtectedSources() {
+  const checked = [...document.querySelectorAll("#protectChecks input[type=checkbox]:checked")].map((cb) => cb.value);
+  const extras = $("#setCustomSources").value.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  return [...new Set([...checked, ...extras])];
 }
 async function loadSettings() {
   try {
@@ -329,10 +343,10 @@ async function saveSettingsPatch(patch) {
     pollStatus();
   } catch (err) { banner(err.message); }
 }
-for (const [id, key] of [["#setThinkOmp", "thinking_omp"], ["#setThinkAsync", "thinking_async"], ["#setThinkApi", "thinking_api"]]) {
-  $(id).addEventListener("change", (e) => saveSettingsPatch({ [key]: e.target.value }));
-}
+$("#setDefaultThinking").addEventListener("change", (e) => saveSettingsPatch({ default_thinking: e.target.value }));
+$("#protectChecks").addEventListener("change", () => saveSettingsPatch({ protected_sources: readProtectedSources() }));
 $("#saveOmpBtn").addEventListener("click", () => saveSettingsPatch({
+  protected_sources: readProtectedSources(),
   omp_grace_s: Number($("#setOmpGrace").value),
   omp_max_defer_s: Number($("#setOmpMaxDefer").value),
 }));

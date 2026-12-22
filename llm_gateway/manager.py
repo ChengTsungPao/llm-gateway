@@ -77,6 +77,8 @@ class ModelManager:
         self._running: Ticket | None = None
         self._leases: dict[str, Lease] = {}
         self._omp_until = 0.0
+        self._protect_owner: str | None = None
+        self.protected_sources: set[str] = {"omp"}
         self.omp_grace_s = cfg.jobs.omp_grace_s
         self._seq = itertools.count()
         self.backend: Backend | None = None
@@ -136,18 +138,42 @@ class ModelManager:
         return (loaded is not None and self.status == "ready" and weights(loaded) == weights(p)
                 and loaded.context >= p.context)
 
+    def session_protection(self) -> dict:
+        # Soft lease gating async dispatch for any configured protected harness source.
+        protected = self.protected_sources
+        active_owner = None
+        if self._running and self._running.source in protected:
+            active_owner = self._running.source
+        else:
+            waiting = next((t.source for t in self._waiting if t.source in protected), None)
+            if waiting:
+                active_owner = waiting
+        remaining = round(max(0.0, self._omp_until - time.monotonic()), 1) if (self.omp_grace_s > 0 and protected) else 0.0
+        owner = active_owner or (self._protect_owner if remaining > 0 and self._protect_owner in protected else None)
+        return {
+            "sources": sorted(protected),
+            "active": active_owner is not None,
+            "owner": owner,
+            "remaining_s": remaining,
+        }
+
     def omp_protection(self) -> dict:
-        # One local OMP workload. This soft lease gates async dispatch only.
-        active = bool(self._running and self._running.source == "omp") or any(
-            t.source == "omp" for t in self._waiting)
-        return {"active": active, "remaining_s": round(max(0.0, self._omp_until - time.monotonic()), 1)}
+        return self.session_protection()
+
+    def protect_session(self) -> bool:
+        guard = self.session_protection()
+        return self.omp_grace_s > 0 and bool(self.protected_sources) and (guard["active"] or guard["remaining_s"] > 0)
 
     def protect_omp(self) -> bool:
-        guard = self.omp_protection()
-        return self.omp_grace_s > 0 and (guard["active"] or guard["remaining_s"] > 0)
+        return self.protect_session()
+
+    def _priority(self, source: str) -> int:
+        if source in self.protected_sources:
+            return 1
+        return PRIORITY.get(source, 2)
 
     def _order(self) -> list[Ticket]:
-        return sorted(self._waiting, key=lambda t: (PRIORITY.get(t.source, 2), t.seq))
+        return sorted(self._waiting, key=lambda t: (self._priority(t.source), t.seq))
 
     def _eligible(self, t: Ticket, now: float) -> bool:
         if self._compatible(t.profile):
@@ -227,8 +253,9 @@ class ModelManager:
         finally:
             async with self._cond:
                 self._running = None
-                if source == "omp":
+                if source in self.protected_sources:
                     self._omp_until = time.monotonic() + self.omp_grace_s
+                    self._protect_owner = source
                 if lease and lease in self._leases:
                     self._leases[lease].last_used = time.time()
                 self._cond.notify_all()
