@@ -77,6 +77,7 @@ class ModelManager:
         self._running: Ticket | None = None
         self._leases: dict[str, Lease] = {}
         self._omp_until = 0.0
+        self.omp_grace_s = cfg.jobs.omp_grace_s
         self._seq = itertools.count()
         self.backend: Backend | None = None
         self.active_id: str | None = None
@@ -143,7 +144,7 @@ class ModelManager:
 
     def protect_omp(self) -> bool:
         guard = self.omp_protection()
-        return self.cfg.jobs.omp_grace_s > 0 and (guard["active"] or guard["remaining_s"] > 0)
+        return self.omp_grace_s > 0 and (guard["active"] or guard["remaining_s"] > 0)
 
     def _order(self) -> list[Ticket]:
         return sorted(self._waiting, key=lambda t: (PRIORITY.get(t.source, 2), t.seq))
@@ -227,7 +228,7 @@ class ModelManager:
             async with self._cond:
                 self._running = None
                 if source == "omp":
-                    self._omp_until = time.monotonic() + self.cfg.jobs.omp_grace_s
+                    self._omp_until = time.monotonic() + self.omp_grace_s
                 if lease and lease in self._leases:
                     self._leases[lease].last_used = time.time()
                 self._cond.notify_all()

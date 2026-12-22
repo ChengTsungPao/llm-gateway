@@ -96,13 +96,20 @@ function workingEl(label) {
 }
 
 // ── tabs ──────────────────────────────────────────────────────────────────
+let lastMainView = "chat";
 function showView(name) {
+  if (name !== "settings") lastMainView = name;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
+  $("#settingsBtn").classList.toggle("on", name === "settings");
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + name));
   store.set("view", name);
   renderResources();
+  if (name === "settings") loadSettings();
 }
 $("#tabs").addEventListener("click", (e) => { const v = e.target.closest("button")?.dataset.view; if (v) showView(v); });
+$("#settingsBtn").addEventListener("click", () => {
+  showView(store.get("view", "chat") === "settings" ? lastMainView : "settings");
+});
 
 // ── status ────────────────────────────────────────────────────────────────
 function renderStatus() {
@@ -218,12 +225,10 @@ function renderResources() {
   $("#resToggle").textContent = open ? "Resources ▾" : "Resources ▸";
   $("#resToggle").setAttribute("aria-expanded", String(open));
   box.hidden = !meters.length || !open;
-  if (document.activeElement?.id !== "ompThinking") {
-    box.innerHTML = meters.map((m) => `<div class="res-item" title="${esc(m.t)}">
-      <span class="res-k">${m.k}</span><span class="res-v">${m.v}</span>
-      <span class="meter"><span class="meter-fill${m.pct >= 90 ? " hot" : ""}" style="width:${Math.min(100, m.pct).toFixed(0)}%"></span></span></div>`).join("")
-      + (onModels ? renderQueue() : "");
-  }
+  box.innerHTML = meters.map((m) => `<div class="res-item" title="${esc(m.t)}">
+    <span class="res-k">${m.k}</span><span class="res-v">${m.v}</span>
+    <span class="meter"><span class="meter-fill${m.pct >= 90 ? " hot" : ""}" style="width:${Math.min(100, m.pct).toFixed(0)}%"></span></span></div>`).join("")
+    + (onModels ? renderQueue() : "");
   const inQueue = gpuJobIds();
   const bg = (status.jobs?.waiting || []).filter((b) => !inQueue.has(b.id)).length;
   const n = onModels ? (status.queue?.length || 0) + (status.tasks?.waiting?.length || 0) + bg : 0;
@@ -285,34 +290,59 @@ function renderQueue() {
       <td>${seconds(r.prefill_ms)}</td><td>${seconds(r.ttft_ms)}</td><td>${seconds(r.visible_ms)}</td>
       <td>${hit}</td><td>${r.reasoning_tokens ?? "—"}</td></tr>`;
   }).join("");
-  const curThink = guard?.thinking || "low";
-  const thinkOpts = ["off", "low", "medium", "high", "default"].map(
-    (v) => `<option value="${v}"${v === curThink ? " selected" : ""}>${v === "default" ? "model default" : v}</option>`
-  ).join("");
   return `<ol class="jobs res-queue">${jobRows()}</ol>
     <div class="res-queue latency"><div class="latency-head"><strong>omp protection, ${state}</strong>
-      <div class="latency-actions">
-        <label class="omp-think" title="Default reasoning_effort for OMP on Strata Qwen4 (hot-switched per request)">Thinking
-          <select id="ompThinking" aria-label="OMP thinking effort">${thinkOpts}</select></label>
-        <a class="latency-link" href="/latency" target="_blank" rel="noopener">Details ↗</a>
-      </div></div>
+      <a class="latency-link" href="/latency" target="_blank" rel="noopener">Details ↗</a></div>
     ${rows ? `<table><caption>Latest replies · seconds</caption><thead><tr><th>Source</th>
       <th>Prefill</th><th>TTFT</th><th>Answer</th><th>Reuse</th><th>Reason tokens</th></tr></thead>
       <tbody>${rows}</tbody></table>` : ""}</div>`;
 }
 
-$("#res").addEventListener("change", async (e) => {
-  if (e.target?.id !== "ompThinking") return;
-  const sel = e.target;
-  const effort = sel.value;
-  sel.disabled = true;
+// ── settings page ─────────────────────────────────────────────────────────
+let savedTimer = null;
+function flashSaved(msg = "Saved") {
+  const el = $("#settingsSaved");
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(savedTimer);
+  savedTimer = setTimeout(() => { el.hidden = true; }, 2200);
+}
+function fillSettings(s) {
+  if (!s) return;
+  $("#setThinkOmp").value = s.thinking_omp || "low";
+  $("#setThinkAsync").value = s.thinking_async || "default";
+  $("#setThinkApi").value = s.thinking_api || "default";
+  $("#setOmpGrace").value = String(s.omp_grace_s ?? 600);
+  $("#setOmpMaxDefer").value = String(s.omp_max_defer_s ?? 1800);
+}
+async function loadSettings() {
   try {
-    await api("/api/omp/thinking", { method: "POST", body: JSON.stringify({ effort }) });
-    if (status.omp) status.omp.thinking = effort;
+    const data = await api("/api/settings");
+    fillSettings(data.settings);
   } catch (err) { banner(err.message); }
-  sel.disabled = false;
-  sel.blur();
-  pollStatus();
+}
+async function saveSettingsPatch(patch) {
+  try {
+    const data = await api("/api/settings", { method: "POST", body: JSON.stringify(patch) });
+    fillSettings(data.settings);
+    flashSaved("Saved");
+    pollStatus();
+  } catch (err) { banner(err.message); }
+}
+for (const [id, key] of [["#setThinkOmp", "thinking_omp"], ["#setThinkAsync", "thinking_async"], ["#setThinkApi", "thinking_api"]]) {
+  $(id).addEventListener("change", (e) => saveSettingsPatch({ [key]: e.target.value }));
+}
+$("#saveOmpBtn").addEventListener("click", () => saveSettingsPatch({
+  omp_grace_s: Number($("#setOmpGrace").value),
+  omp_max_defer_s: Number($("#setOmpMaxDefer").value),
+}));
+$("#resetSettingsBtn").addEventListener("click", async () => {
+  try {
+    const data = await api("/api/settings/reset", { method: "POST" });
+    fillSettings(data.settings);
+    flashSaved("Reset to defaults");
+    pollStatus();
+  } catch (err) { banner(err.message); }
 });
 
 $("#resToggle").addEventListener("click", () => { store.set("resOpen", !store.get("resOpen", false)); renderResources(); });
@@ -333,11 +363,11 @@ $("#unloadBtn").addEventListener("click", async () => {
   const btn = $("#unloadBtn");
   if (status.busy && !releaseArmed) {
     btn.textContent = "Confirm?";
-    releaseArmed = setTimeout(() => { releaseArmed = null; btn.textContent = "Release"; }, 4000);
+    releaseArmed = setTimeout(() => { releaseArmed = null; btn.textContent = "Release GPU"; }, 4000);
     return;
   }
   clearTimeout(releaseArmed); releaseArmed = null;
-  btn.textContent = "Release"; btn.disabled = true;
+  btn.textContent = "Release GPU"; btn.disabled = true;
   try { status = await api("/api/unload?force=true", { method: "POST" }); renderStatus(); } catch (e) { banner(e.message); }
   btn.disabled = false;
 });
