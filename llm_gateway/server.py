@@ -70,8 +70,15 @@ def create_app(cfg: Config) -> FastAPI:
     speed = manager.speed = SpeedLog(cfg.jobs.db)   # generation speed of every reply, for the Models page
     compactor = Compactor()
     gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
-    omp_thinking_levels = ("off", "low", "medium", "high", "default")
-    omp_thinking = {"effort": "low"}
+    thinking_levels = ("off", "low", "medium", "high", "default")
+    default_settings = {
+        "thinking_omp": "low",
+        "thinking_async": "default",
+        "thinking_api": "default",
+        "omp_grace_s": cfg.jobs.omp_grace_s,
+        "omp_max_defer_s": cfg.jobs.omp_max_defer_s,
+    }
+    runtime_settings = dict(default_settings)
     # The agent calls this same server's /v1 API, like any other client would.
     runtime = AgentRuntime(cfg.agent, f"http://127.0.0.1:{cfg.port}/v1", cfg.api_key)
     context_of = {p.id: p.context for p in cfg.profiles}
@@ -159,17 +166,68 @@ def create_app(cfg: Config) -> FastAPI:
                 key = item.get("lease") or item.get("id")
                 if key in titles:
                     item["title"] = titles[key]
-        return {**snap, "omp": {**manager.omp_protection(), "grace_s": cfg.jobs.omp_grace_s,
-                                   "max_defer_s": cfg.jobs.omp_max_defer_s, "thinking": omp_thinking["effort"]},
+        return {**snap, "omp": {**manager.omp_protection(), "grace_s": runtime_settings["omp_grace_s"],
+                                   "max_defer_s": runtime_settings["omp_max_defer_s"],
+                                   "thinking": runtime_settings["thinking_omp"]},
                 "recent_latency": list(speed.recent)[:5], "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
+
+    def apply_settings(values: dict) -> dict:
+        updated: dict = {}
+        for key in ("thinking_omp", "thinking_async", "thinking_api"):
+            if key in values:
+                val = str(values[key]).strip().lower()
+                if val not in thinking_levels:
+                    raise HTTPException(400, f"{key} must be one of {list(thinking_levels)}")
+                updated[key] = val
+        for key in ("omp_grace_s", "omp_max_defer_s"):
+            if key in values:
+                try:
+                    n = int(values[key])
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{key} must be an integer >= 0") from None
+                if n < 0 or n > 86400:
+                    raise HTTPException(400, f"{key} must be between 0 and 86400")
+                updated[key] = n
+        if updated:
+            runtime_settings.update(updated)
+            manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
+            jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
+            if manager.omp_grace_s == 0:
+                manager._omp_until = 0.0
+            jobs.save_settings(updated)
+        return dict(runtime_settings)
+
+    def apply_thinking_default(body: dict, profile, key: str) -> None:
+        effort = str(runtime_settings.get(key, "default"))
+        if profile.engine == "strata" and "think" not in body and effort != "default":
+            body.setdefault("reasoning_effort", effort)
+
+    @app.get("/api/settings", dependencies=[Depends(require_key)])
+    async def get_settings():
+        return {"settings": dict(runtime_settings), "defaults": dict(default_settings)}
+
+    @app.post("/api/settings", dependencies=[Depends(require_key)])
+    async def update_settings(payload: dict):
+        return {"settings": apply_settings(payload)}
+
+    @app.post("/api/settings/reset", dependencies=[Depends(require_key)])
+    async def reset_settings():
+        jobs.clear_settings()
+        runtime_settings.clear()
+        runtime_settings.update(default_settings)
+        manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
+        jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
+        if manager.omp_grace_s == 0:
+            manager._omp_until = 0.0
+        return {"settings": dict(runtime_settings)}
 
     @app.post("/api/omp/thinking", dependencies=[Depends(require_key)])
     async def set_omp_thinking(payload: dict):
         effort = str(payload.get("effort", "")).strip().lower()
-        if effort not in omp_thinking_levels:
-            raise HTTPException(400, f"effort must be one of {list(omp_thinking_levels)}")
-        omp_thinking["effort"] = effort
+        if effort not in thinking_levels:
+            raise HTTPException(400, f"effort must be one of {list(thinking_levels)}")
+        apply_settings({"thinking_omp": effort})
         return {"effort": effort}
 
     @app.get("/api/latency", dependencies=[Depends(require_key)])
@@ -249,7 +307,9 @@ def create_app(cfg: Config) -> FastAPI:
         # waiting for the scheduler and for the model to load is not part of the timeout; generating is
         async with manager.use(profile.id, source=job["source"], request_id=job["id"]) as backend:
             mark_running()
-            body, _ = await fit_context(backend, profile, dict(job["body"], model=profile.id, stream=False))
+            body = dict(job["body"], model=profile.id, stream=False)
+            apply_thinking_default(body, profile, "thinking_async")
+            body, _ = await fit_context(backend, profile, body)
             return await asyncio.wait_for(backend.chat(body), job["timeout_s"])
 
     def gpu_idle() -> bool:
@@ -261,6 +321,17 @@ def create_app(cfg: Config) -> FastAPI:
                     backoff_base_s=cfg.jobs.backoff_base_s, backoff_cap_s=cfg.jobs.backoff_cap_s,
                     timeout_s=cfg.jobs.timeout_s, protect_omp=manager.protect_omp,
                     max_defer_s=cfg.jobs.omp_max_defer_s)
+    # Load persisted UI settings overrides from jobs.db (survives container rebuilds)
+    saved = jobs.get_settings()
+    if saved:
+        for k in ("thinking_omp", "thinking_async", "thinking_api"):
+            if saved.get(k) in thinking_levels:
+                runtime_settings[k] = saved[k]
+        for k in ("omp_grace_s", "omp_max_defer_s"):
+            if isinstance(saved.get(k), int) and 0 <= saved[k] <= 86400:
+                runtime_settings[k] = saved[k]
+        manager.omp_grace_s = int(runtime_settings["omp_grace_s"])
+        jobs.max_defer_s = int(runtime_settings["omp_max_defer_s"])
 
     @app.post("/v1/async/chat/completions", dependencies=[Depends(require_key)], status_code=202)
     async def async_chat(body: dict):
@@ -328,10 +399,10 @@ def create_app(cfg: Config) -> FastAPI:
                 raise HTTPException(400, "no 'model' given and no model is active")
             profile = profile_or_404(model_id)
             who = caller(request)
-            if (who["source"] == "omp" and profile.engine == "strata"
-                    and profile.id.startswith("qwen4-") and "think" not in body
-                    and omp_thinking["effort"] != "default"):
-                body.setdefault("reasoning_effort", omp_thinking["effort"])
+            if who["source"] == "omp":
+                apply_thinking_default(body, profile, "thinking_omp")
+            elif who["source"] == "api":
+                apply_thinking_default(body, profile, "thinking_api")
         except Exception:
             jobs.record_failed()
             raise

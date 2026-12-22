@@ -23,7 +23,7 @@
   </div>
   <button type="button" class="ghost top-btn res-toggle" id="resToggle" aria-expanded="false" aria-controls="res" hidden>Resources ▸</button>
   <div class="res" id="res" hidden aria-label="Computer resources"></div>
-  <button class="ghost top-btn" id="unloadBtn" type="button">Release</button>
+  <button class="ghost top-btn settings-btn" id="settingsBtn" type="button" aria-label="Settings">⚙ Settings</button>
 </header>
 
 <nav class="tabs" id="tabs" aria-label="Pages">
@@ -156,6 +156,80 @@
         <button type="button" class="primary" id="saveKey">Save</button>
       </div>
       <div class="endpoints" id="endpoints"></div>
+    </div>
+  </section>
+
+  <!-- Settings -->
+  <section class="view" id="view-settings">
+    <div class="page">
+      <div class="page-head">
+        <div class="models-title">
+          <h1>Settings</h1>
+          <span class="chip" id="settingsSaved" hidden>Saved</span>
+        </div>
+        <p>Hot-applied on the next request and persisted in <code>jobs.db</code> across restarts. Explicit client parameters always take precedence.</p>
+      </div>
+      <div class="settings-grid">
+        <div class="set-card">
+          <h2>Thinking defaults</h2>
+          <p class="set-desc">Default <code>reasoning_effort</code> applied on Strata profiles when the client does not specify <code>reasoning_effort</code> or <code>think</code>.</p>
+          <div class="set-row">
+            <label for="setThinkOmp">OMP <small>(<code>X-LLM-Gateway-Source: omp</code>)</small></label>
+            <select id="setThinkOmp">
+              <option value="off">off</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="default">model default</option>
+            </select>
+          </div>
+          <div class="set-row">
+            <label for="setThinkAsync">Async jobs <small>(Memory Hub · <code>/v1/async/chat/completions</code>)</small></label>
+            <select id="setThinkAsync">
+              <option value="off">off</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="default">model default</option>
+            </select>
+          </div>
+          <div class="set-row">
+            <label for="setThinkApi">General API <small>(<code>/v1/chat/completions</code> without source)</small></label>
+            <select id="setThinkApi">
+              <option value="off">off</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="default">model default</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="set-card">
+          <h2>OMP session protection</h2>
+          <p class="set-desc">Defers <code>normal</code> and <code>idle_only</code> background jobs while OMP is active or within the grace window to protect KV prefix cache.</p>
+          <div class="set-row">
+            <label for="setOmpGrace">Grace window (seconds) <small>0 = disabled</small></label>
+            <input id="setOmpGrace" type="number" min="0" max="86400" step="30">
+          </div>
+          <div class="set-row">
+            <label for="setOmpMaxDefer">Max defer (seconds) <small>starvation guard</small></label>
+            <input id="setOmpMaxDefer" type="number" min="0" max="86400" step="60">
+          </div>
+          <div class="set-actions">
+            <button type="button" class="primary" id="saveOmpBtn">Save protection</button>
+          </div>
+        </div>
+
+        <div class="set-card set-card-wide">
+          <h2>GPU &amp; maintenance</h2>
+          <p class="set-desc">Release the loaded model to free GPU memory (if busy, click twice within 4 s to force-stop), or restore all settings above to their <code>config.json</code> defaults.</p>
+          <div class="set-actions">
+            <button class="danger" id="unloadBtn" type="button">Release GPU</button>
+            <button class="ghost" id="resetSettingsBtn" type="button">Reset settings to defaults</button>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </main>

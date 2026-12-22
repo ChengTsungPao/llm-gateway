@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, requests INTEGER NOT NUL
 -- what happened to dead letters (dead_letter, resumed, recovered, discarded); kept after the job is deleted
 CREATE TABLE IF NOT EXISTS job_events (at REAL NOT NULL, job_id TEXT NOT NULL, dedup_key TEXT,
                                        event TEXT NOT NULL, detail TEXT);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 # columns added after the first release; added to an existing jobs.db on open
 MIGRATIONS = {"dead_count": "INTEGER NOT NULL DEFAULT 0",   # times the job ended as a dead letter
@@ -242,6 +243,30 @@ class JobQueue:
     def record_cancelled(self) -> None:
         with self._lock:
             self._bump("cancelled")
+
+    def get_settings(self) -> dict[str, object]:
+        with self._lock:
+            rows = self._db.execute("SELECT key, value FROM settings").fetchall()
+        out: dict[str, object] = {}
+        for r in rows:
+            try:
+                out[r["key"]] = json.loads(r["value"])
+            except ValueError:
+                pass
+        return out
+
+    def save_settings(self, values: dict[str, object]) -> None:
+        with self._lock:
+            for k, v in values.items():
+                self._db.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (k, json.dumps(v)),
+                )
+
+    def clear_settings(self) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM settings")
 
     def stats(self) -> dict:
         day = time.strftime("%Y-%m-%d")
