@@ -111,6 +111,25 @@ class JobsConfig:
 
 
 @dataclass(frozen=True)
+class DeviceConfig:
+    """The `device` section: host hardware identity for benchmark exports."""
+    id: str = ""
+    cpu: str = ""
+    gpu: str = ""
+    vram_gb: int = 0
+    ram_gb: int = 0
+    ram_type: str = ""
+    os: str = ""
+
+    def public(self) -> dict:
+        return {
+            "id": self.id, "cpu": self.cpu, "gpu": self.gpu,
+            "vram_gb": self.vram_gb, "ram_gb": self.ram_gb,
+            "ram_type": self.ram_type, "os": self.os,
+        }
+
+
+@dataclass(frozen=True)
 class Config:
     host: str
     port: int
@@ -125,6 +144,7 @@ class Config:
     auto_compact: bool = True
     agent: AgentConfig = field(default_factory=AgentConfig)
     jobs: JobsConfig = field(default_factory=JobsConfig)
+    device: DeviceConfig = field(default_factory=DeviceConfig)
 
     def profile(self, profile_id: str) -> Profile | None:
         return next((p for p in self.profiles if p.id == profile_id), None)
@@ -242,6 +262,16 @@ def load_config(path: Path) -> Config:
         omp_max_defer_s=max(0, int(jobs_raw.get("omp_max_defer_s", 1800))),
         db=Path(jobs_raw["db"]) if jobs_raw.get("db") else agent.data_dir / "jobs.db",
     )
+    dev_raw = raw.get("device") or {}
+    device = DeviceConfig(
+        id=str(dev_raw.get("id", "")),
+        cpu=str(dev_raw.get("cpu", "")),
+        gpu=str(dev_raw.get("gpu", "")),
+        vram_gb=int(dev_raw.get("vram_gb", 0) or 0),
+        ram_gb=int(dev_raw.get("ram_gb", 0) or 0),
+        ram_type=str(dev_raw.get("ram_type", "")),
+        os=str(dev_raw.get("os", "")),
+    )
     return Config(
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", 8790)),
@@ -256,6 +286,7 @@ def load_config(path: Path) -> Config:
         auto_compact=bool(server.get("auto_compact", True)),
         agent=agent,
         jobs=jobs,
+        device=device,
     )
 
 

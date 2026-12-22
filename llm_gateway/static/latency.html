@@ -31,6 +31,13 @@
   .empty-row td { text-align: center !important; color: var(--muted); padding: 28px; }
   a.btn-link { text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 11px; font-size: .84rem; color: var(--fg); }
   a.btn-link:hover { background: var(--surface-2); }
+  .mon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .mon-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; display: grid; gap: 3px; font-size: .82rem; }
+  .mon-card .mk { color: var(--muted); font-size: .74rem; }
+  .mon-card .mv { font-weight: 700; font-size: 1rem; font-variant-numeric: tabular-nums; }
+  .mon-card small { color: var(--muted); font-size: .74rem; }
+  .mon-card a { color: var(--accent); text-decoration: none; }
+  .mon-card a:hover { text-decoration: underline; }
 </style>
 </head>
 <body>
@@ -45,6 +52,7 @@
     </div>
   </div>
   <p class="sub" id="summary">Loading recent replies (up to 300 latest, stored locally for 7 days)…</p>
+  <div class="mon-grid" id="monGrid" hidden></div>
   <div class="card">
     <div class="tbl-wrap">
       <table>
@@ -89,9 +97,32 @@ async function load() {
   const key = getKey();
   if (key) headers.Authorization = "Bearer " + key;
   try {
-    const r = await fetch("/api/latency", { headers });
+    const [r, mr] = await Promise.all([
+      fetch("/api/latency", { headers }),
+      fetch("/api/monitor", { headers }).catch(() => null),
+    ]);
     if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     const data = await r.json();
+    if (mr && mr.ok) {
+      const mdata = await mr.json();
+      const dev = mdata.device || {}, mon = mdata.monitor || {}, exp = mdata.last_export;
+      const srcLine = Object.entries(mon.by_source || {}).map(([k, v]) =>
+        `${esc(k)}: n=${v.samples}` + (v.reuse_pct != null ? ` · reuse ${v.reuse_pct}%` : "") +
+        (v.prefill_p50_ms != null ? ` · p50 ${(v.prefill_p50_ms / 1000).toFixed(2)}s` : "")
+      ).join(" · ") || "No samples yet";
+      const expText = exp?.at
+        ? `${new Date(exp.at * 1000).toLocaleString()} (${exp.samples} samples)` +
+          (exp.pr_url ? ` · <a href="${esc(exp.pr_url)}" target="_blank" rel="noopener">PR ↗</a>` : "")
+        : "Not exported yet (auto weekly)";
+      const grid = document.getElementById("monGrid");
+      grid.hidden = false;
+      grid.innerHTML = [
+        `<div class="mon-card"><span class="mk">Device</span><span class="mv">${esc(dev.id || "unconfigured")}</span><small>${esc([dev.gpu, dev.ram_gb ? dev.ram_gb + " GB RAM" : ""].filter(Boolean).join(" · ") || "Set device in config.json")}</small></div>`,
+        `<div class="mon-card"><span class="mk">7-day raw buffer</span><span class="mv">${num(mon.raw_count)} replies</span><small>${mon.raw_count ? `Next auto-rollup in ${mon.days_until_prune}d` : "Empty"} · ${num(mon.rollup_samples)} archived</small></div>`,
+        `<div class="mon-card"><span class="mk">By source (7d p50)</span><span class="mv" style="font-size:.82rem;font-weight:600">${srcLine}</span><small>Auto-summarized before pruning</small></div>`,
+        `<div class="mon-card"><span class="mk">Benchmark export</span><span class="mv" style="font-size:.82rem;font-weight:600">${expText}</span><small>Target: local-llm-benchmarks</small></div>`,
+      ].join("");
+    }
     const g = data.protection || data.omp || {};
     const name = g.owner || (g.sources && g.sources[0]);
     const label = (!g.grace_s || !name) ? "protection, off"

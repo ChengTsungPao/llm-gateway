@@ -308,6 +308,26 @@ def create_app(cfg: Config) -> FastAPI:
                 "max_defer_s": runtime_settings["omp_max_defer_s"]}
         return {"recent": list(speed.recent), "protection": prot, "omp": prot}
 
+    @app.get("/api/monitor", dependencies=[Depends(require_key)])
+    async def monitor_status():
+        saved_meta = jobs.get_settings().get("last_benchmark_export")
+        return {
+            "device": cfg.device.public(),
+            "monitor": await asyncio.to_thread(speed.monitor_status),
+            "last_export": saved_meta if isinstance(saved_meta, dict) else None,
+        }
+
+    @app.post("/api/monitor/exported", dependencies=[Depends(require_key)])
+    async def mark_exported(payload: dict):
+        record = {
+            "at": float(payload.get("at") or time.time()),
+            "samples": int(payload.get("samples") or 0),
+            "experiment": str(payload.get("experiment") or ""),
+            "pr_url": str(payload.get("pr_url") or ""),
+        }
+        jobs.save_settings({"last_benchmark_export": record})
+        return {"last_export": record}
+
     @app.get("/latency")
     async def latency_page():
         return FileResponse(STATIC / "latency.html")

@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS request_latency (
     cached_tokens INTEGER, reasoning_tokens INTEGER
 );
 CREATE INDEX IF NOT EXISTS request_latency_at ON request_latency (at);
+CREATE TABLE IF NOT EXISTS latency_rollup (
+    day TEXT NOT NULL, source TEXT NOT NULL, model TEXT NOT NULL,
+    samples INTEGER NOT NULL,
+    prefill_p50_ms REAL, ttft_p50_ms REAL, answer_p50_ms REAL, decode_p50_tps REAL,
+    input_tokens_sum INTEGER NOT NULL DEFAULT 0, cached_tokens_sum INTEGER NOT NULL DEFAULT 0,
+    zero_reuse_count INTEGER NOT NULL DEFAULT 0, reasoning_tokens_sum INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (day, source, model)
+);
 """
 
 LATENCY_COLS = ("at", "source", "model", "queue_ms", "prefill_ms", "ttft_ms", "visible_ms", "total_ms",
@@ -63,13 +71,44 @@ class SpeedLog:
             self._db.executescript(SCHEMA)
             now = time.time()
             self._db.execute("DELETE FROM request_speed WHERE at < ?", (now - KEEP_DAYS * 86400,))
-            self._db.execute("DELETE FROM request_latency WHERE at < ?", (now - LATENCY_KEEP_DAYS * 86400,))
+            self._rollup_and_prune(now)
             rows = self._db.execute(
                 f"SELECT {', '.join(LATENCY_COLS)} FROM request_latency ORDER BY at DESC LIMIT ?",
                 (LATENCY_UI_LIMIT,),
             ).fetchall()
             for r in rows:
                 self.recent.append(dict(zip(LATENCY_COLS, r)))
+
+    def _rollup_and_prune(self, now: float) -> None:      # caller holds _lock
+        cutoff = now - LATENCY_KEEP_DAYS * 86400
+        old = self._db.execute(
+            f"SELECT {', '.join(LATENCY_COLS)} FROM request_latency WHERE at < ?", (cutoff,)
+        ).fetchall()
+        if not old:
+            return
+        groups: dict[tuple[str, str, str], list[dict]] = {}
+        for r in old:
+            item = dict(zip(LATENCY_COLS, r))
+            day = time.strftime("%Y-%m-%d", time.localtime(item["at"]))
+            key = (day, item.get("source") or "api", item.get("model") or "unknown")
+            groups.setdefault(key, []).append(item)
+        for (day, source, model), items in groups.items():
+            p50 = lambda k: (round(_percentile(vs, 0.5), 1) if (vs := sorted(x[k] for x in items if x.get(k) is not None)) else None)  # noqa: E731
+            in_sum = sum(x["input_tokens"] or 0 for x in items)
+            ca_sum = sum(x["cached_tokens"] or 0 for x in items)
+            zero_c = sum(1 for x in items if (x.get("input_tokens") or 0) > 0 and (x.get("cached_tokens") or 0) == 0)
+            rs_sum = sum(x["reasoning_tokens"] or 0 for x in items)
+            self._db.execute(
+                "INSERT INTO latency_rollup VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(day, source, model) DO UPDATE SET "
+                "samples=excluded.samples, prefill_p50_ms=excluded.prefill_p50_ms, ttft_p50_ms=excluded.ttft_p50_ms, "
+                "answer_p50_ms=excluded.answer_p50_ms, decode_p50_tps=excluded.decode_p50_tps, "
+                "input_tokens_sum=excluded.input_tokens_sum, cached_tokens_sum=excluded.cached_tokens_sum, "
+                "zero_reuse_count=excluded.zero_reuse_count, reasoning_tokens_sum=excluded.reasoning_tokens_sum",
+                (day, source, model, len(items), p50("prefill_ms"), p50("ttft_ms"), p50("visible_ms"),
+                 p50("decode_tps"), in_sum, ca_sum, zero_c, rs_sum),
+            )
+        self._db.execute("DELETE FROM request_latency WHERE at < ?", (cutoff,))
 
     def record_latency(self, entry: dict) -> None:
         self.recent.appendleft(entry)
@@ -80,8 +119,45 @@ class SpeedLog:
                 tuple(entry.get(c) for c in LATENCY_COLS),
             )
             if now - self._last_prune > 3600:
-                self._db.execute("DELETE FROM request_latency WHERE at < ?", (now - LATENCY_KEEP_DAYS * 86400,))
+                self._rollup_and_prune(now)
                 self._last_prune = now
+
+    def monitor_status(self) -> dict:
+        now = time.time()
+        with self._lock:
+            rows = self._db.execute(
+                f"SELECT {', '.join(LATENCY_COLS)} FROM request_latency ORDER BY at DESC"
+            ).fetchall()
+            rollups = self._db.execute("SELECT COUNT(*), COALESCE(SUM(samples), 0) FROM latency_rollup").fetchone()
+        items = [dict(zip(LATENCY_COLS, r)) for r in rows]
+        oldest_at = items[-1]["at"] if items else None
+        newest_at = items[0]["at"] if items else None
+        days_left = round(max(0.0, LATENCY_KEEP_DAYS - (now - oldest_at) / 86400), 1) if oldest_at else float(LATENCY_KEEP_DAYS)
+        by_source: dict[str, list[dict]] = {}
+        for x in items:
+            by_source.setdefault(x.get("source") or "api", []).append(x)
+        sources_summary = {}
+        for src, grp in sorted(by_source.items()):
+            p50 = lambda k: (round(_percentile(vs, 0.5), 1) if (vs := sorted(x[k] for x in grp if x.get(k) is not None)) else None)  # noqa: E731
+            in_sum = sum(x["input_tokens"] or 0 for x in grp)
+            ca_sum = sum(x["cached_tokens"] or 0 for x in grp)
+            sources_summary[src] = {
+                "samples": len(grp),
+                "prefill_p50_ms": p50("prefill_ms"),
+                "answer_p50_ms": p50("visible_ms"),
+                "decode_p50_tps": p50("decode_tps"),
+                "reuse_pct": round(100 * ca_sum / in_sum, 1) if in_sum else None,
+            }
+        return {
+            "raw_count": len(items),
+            "keep_days": LATENCY_KEEP_DAYS,
+            "oldest_at": oldest_at,
+            "newest_at": newest_at,
+            "days_until_prune": days_left,
+            "rollup_buckets": rollups[0] if rollups else 0,
+            "rollup_samples": rollups[1] if rollups else 0,
+            "by_source": sources_summary,
+        }
 
     def record(self, model: str, source: str, reply: dict) -> None:
         """reply: a chat.completion or its last stream chunk (the one with `timings` / `usage`)."""
