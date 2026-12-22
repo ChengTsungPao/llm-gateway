@@ -45,6 +45,15 @@
     "omp_grace_s": 600,
     "omp_max_defer_s": 1800
   },
+  "device": {
+    "id": "i5-11400-rtx3060-12gb-32gb",
+    "cpu": "Intel Core i5-11400",
+    "gpu": "NVIDIA RTX 3060",
+    "vram_gb": 12,
+    "ram_gb": 32,
+    "ram_type": "DDR4-3200 (4 x 8 GB)",
+    "os": "Windows 11"
+  },
   "profiles": [
     {
       "id": "qwen3-8b-q4km-32k-ollama",

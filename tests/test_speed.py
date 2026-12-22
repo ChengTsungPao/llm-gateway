@@ -112,3 +112,9 @@ def test_latency_persists_across_restarts_and_prunes_old_rows(tmp_path):
     assert [r["model"] for r in log2.recent] == ["m2", "m1"]
     assert log2.recent[1]["cached_tokens"] == 90
     assert log2.recent.maxlen == 300
+
+    # Old row was rolled up into latency_rollup before being pruned
+    mon = log2.monitor_status()
+    assert mon["raw_count"] == 2
+    assert mon["rollup_buckets"] == 1 and mon["rollup_samples"] == 1
+    assert mon["by_source"]["omp"]["samples"] == 1
