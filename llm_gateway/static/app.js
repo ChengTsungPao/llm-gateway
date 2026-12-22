@@ -279,11 +279,11 @@ function jobRows() {
   return rows.join("");
 }
 function formatProtection(guard) {
-  const sources = guard?.sources || [];
-  if (!guard?.grace_s || !sources.length) return "session protection, off";
-  if (guard.active) return `session protection (${guard.owner || sources[0]}), active`;
-  if (guard.remaining_s > 0) return `session protection (${guard.owner || sources[0]}), ${Math.ceil(guard.remaining_s)}s left`;
-  return `session protection (${sources.join(", ")}), idle`;
+  const name = guard?.owner || guard?.sources?.[0];
+  if (!guard?.grace_s || !name) return "protection, off";
+  if (guard.active) return `${name} protection, active`;
+  if (guard.remaining_s > 0) return `${name} protection, ${Math.ceil(guard.remaining_s)}s left`;
+  return `${name} protection, idle`;
 }
 function renderQueue() {
   const guard = status.protection || status.omp;
@@ -305,7 +305,6 @@ function renderQueue() {
 }
 
 // ── settings page ─────────────────────────────────────────────────────────
-const PRESET_SOURCES = new Set(["omp", "claude-code", "codex", "agent"]);
 let savedTimer = null;
 function flashSaved(msg = "Saved") {
   const el = $("#settingsSaved");
@@ -318,16 +317,20 @@ function fillSettings(s) {
   if (!s) return;
   $("#setDefaultThinking").value = s.default_thinking || "low";
   const srcs = Array.isArray(s.protected_sources) ? s.protected_sources : ["omp"];
-  const set = new Set(srcs);
-  document.querySelectorAll("#protectChecks input[type=checkbox]").forEach((cb) => { cb.checked = set.has(cb.value); });
-  $("#setCustomSources").value = srcs.filter((x) => !PRESET_SOURCES.has(x)).join(", ");
+  const sel = $("#setProtectedHarness");
+  const first = srcs[0] || "off";
+  if (![...sel.options].some((o) => o.value === first)) {
+    const opt = document.createElement("option");
+    opt.value = first; opt.textContent = first;
+    sel.appendChild(opt);
+  }
+  sel.value = first;
   $("#setOmpGrace").value = String(s.omp_grace_s ?? 600);
   $("#setOmpMaxDefer").value = String(s.omp_max_defer_s ?? 1800);
 }
 function readProtectedSources() {
-  const checked = [...document.querySelectorAll("#protectChecks input[type=checkbox]:checked")].map((cb) => cb.value);
-  const extras = $("#setCustomSources").value.split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
-  return [...new Set([...checked, ...extras])];
+  const v = $("#setProtectedHarness").value;
+  return v === "off" ? [] : [v];
 }
 async function loadSettings() {
   try {
@@ -344,7 +347,7 @@ async function saveSettingsPatch(patch) {
   } catch (err) { banner(err.message); }
 }
 $("#setDefaultThinking").addEventListener("change", (e) => saveSettingsPatch({ default_thinking: e.target.value }));
-$("#protectChecks").addEventListener("change", () => saveSettingsPatch({ protected_sources: readProtectedSources() }));
+$("#setProtectedHarness").addEventListener("change", () => saveSettingsPatch({ protected_sources: readProtectedSources() }));
 $("#saveOmpBtn").addEventListener("click", () => saveSettingsPatch({
   protected_sources: readProtectedSources(),
   omp_grace_s: Number($("#setOmpGrace").value),
