@@ -15,6 +15,7 @@ services:
       - GATEWAY_HOST=0.0.0.0
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - HOST_DATA_DIR=${HOST_DATA_DIR:-}
+      - HOST_METRICS_URL=${HOST_METRICS_URL:-http://host.docker.internal:8791/metrics}
     volumes:
       - ./config.json:/app/config.json:ro
       - ./.env:/app/.env:ro
