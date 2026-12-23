@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -65,12 +66,33 @@ def _system_info() -> dict:
             "memory_used_mb": mem.used // 2**20, "memory_total_mb": mem.total // 2**20}
 
 
+async def _host_system_info(client: httpx.AsyncClient, url: str) -> dict:
+    """Prefer real host CPU/RAM from HOST_METRICS_URL when available; fall back to local psutil."""
+    if url:
+        try:
+            r = await client.get(url, timeout=0.8)
+            if r.status_code == 200:
+                data = r.json()
+                if all(k in data for k in ("cpu_percent", "memory_used_mb", "memory_total_mb")):
+                    return {
+                        "cpu_percent": float(data["cpu_percent"]),
+                        "cpu_count": int(data.get("cpu_count") or psutil.cpu_count() or 1),
+                        "memory_used_mb": int(data["memory_used_mb"]),
+                        "memory_total_mb": int(data["memory_total_mb"]),
+                        "source": str(data.get("source") or "host"),
+                    }
+        except (httpx.HTTPError, ValueError, TypeError):
+            pass
+    return _system_info()
+
+
 def create_app(cfg: Config) -> FastAPI:
     client = httpx.AsyncClient()
     manager = ModelManager(cfg, lambda profile: make_backend(profile, cfg, client))
     speed = manager.speed = SpeedLog(cfg.jobs.db)   # generation speed of every reply, for the Models page
     compactor = Compactor()
     gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
+    host_metrics_url = os.environ.get("HOST_METRICS_URL", "").strip()
     thinking_levels = ("off", "low", "medium", "high", "default")
     source_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
     default_settings = {
@@ -161,8 +183,11 @@ def create_app(cfg: Config) -> FastAPI:
     @app.get("/api/status", dependencies=[Depends(require_key)])
     async def status():
         if time.time() - gpu_cache["t"] > 3:
-            gpu_cache["v"], gpu_cache["sys"], gpu_cache["t"] = (await asyncio.to_thread(_gpu_info), _system_info(),
-                                                                time.time())
+            gpu_info, sys_info = await asyncio.gather(
+                asyncio.to_thread(_gpu_info),
+                _host_system_info(client, host_metrics_url),
+            )
+            gpu_cache["v"], gpu_cache["sys"], gpu_cache["t"] = gpu_info, sys_info, time.time()
         snap = manager.snapshot()
         # name agent tasks in the GPU queue by their title (leases are "agent-<task id>")
         titles = {f"agent-{a}": t for a, t in dispatcher.titles.items()}
