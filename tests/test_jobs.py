@@ -581,7 +581,7 @@ async def test_cross_midnight_outcome_credited_to_arrival_day(tmp_path):
     q._bump("requests", day=yesterday)
     q.start()
     await finished(q, j["id"])
-    await q.close()
     assert q.stats()["today_success"] == 0
+    await q.close()
 
 
