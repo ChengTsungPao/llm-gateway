@@ -515,7 +515,7 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.post("/v1/chat/completions", dependencies=[Depends(require_key)])
     async def chat_completions(body: dict, request: Request):
-        jobs.record_request()
+        req_day = jobs.record_request()
         try:
             model_id = body.get("model") or manager.active_id
             if not model_id:
@@ -524,7 +524,7 @@ def create_app(cfg: Config) -> FastAPI:
             who = caller(request)
             apply_thinking_default(body, profile)
         except Exception:
-            jobs.record_failed()
+            jobs.record_failed(req_day)
             raise
 
         if not body.get("stream"):
@@ -532,18 +532,18 @@ def create_app(cfg: Config) -> FastAPI:
                 async with manager.use(profile.id, **who) as backend:
                     body, info = await fit_context(backend, profile, body)
                     d = await backend.chat(body)
-                jobs.record_success()
+                jobs.record_success(req_day)
             except asyncio.CancelledError:
-                jobs.record_cancelled()
+                jobs.record_cancelled(req_day)
                 raise
             except ModelBusy as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise HTTPException(409, str(e)) from e
             except BackendError as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise HTTPException(502, str(e)) from e
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise
             if info:
                 d["llm_gateway"] = info
@@ -565,21 +565,21 @@ def create_app(cfg: Config) -> FastAPI:
             try:
                 async for piece in with_heartbeat(answer(), queue_beat(who["request_id"]), every_s=2):
                     yield piece
-                jobs.record_success()
+                jobs.record_success(req_day)
                 done = True
             except (BackendError, ModelBusy) as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 err = {"message": str(e), "code": "model_busy" if isinstance(e, ModelBusy) else "backend_error"}
                 yield f"data: {json.dumps({'error': err}, ensure_ascii=False)}\n\n".encode()
                 yield b"data: [DONE]\n\n"
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 raise
             finally:
                 if not done:
-                    jobs.record_cancelled()
+                    jobs.record_cancelled(req_day)
 
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
@@ -612,11 +612,11 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.post("/v1/messages", dependencies=[Depends(require_key)])
     async def messages(body: dict, request: Request):
-        jobs.record_request()
+        req_day = jobs.record_request()
         try:
             profile = protocol_profile(body.get("model"))
             if profile is None:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 return anthropic_error(404, "not_found_error", f"unknown model '{body.get('model')}'. "
                                        f"Set ANTHROPIC_MODEL to one of: {model_list}")
             chat = anthropic.to_chat(body, profile.id)
@@ -626,24 +626,24 @@ def create_app(cfg: Config) -> FastAPI:
                      profile.id, size, len(chat["messages"]), len(chat.get("tools", [])), bool(body.get("stream")))
             who = caller(request, default_source="claude-code")
         except Exception:
-            jobs.record_failed()
+            jobs.record_failed(req_day)
             raise
         if not body.get("stream"):
             try:
                 res = anthropic.from_chat(await run_chat(profile, chat, who), profile.id, size)
-                jobs.record_success()
+                jobs.record_success(req_day)
                 return res
             except asyncio.CancelledError:
-                jobs.record_cancelled()
+                jobs.record_cancelled(req_day)
                 raise
             except ModelBusy as e:      # waited too long in the queue; Claude Code retries 529
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 return anthropic_error(529, "overloaded_error", str(e))
             except BackendError as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 return anthropic_error(500, "api_error", str(e))
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise
 
         async def gen():
@@ -653,20 +653,20 @@ def create_app(cfg: Config) -> FastAPI:
                 frames = anthropic.stream(stream_events(stream_chat(profile, chat, who)), size)
                 async for frame in with_heartbeat(frames, anthropic.PING):
                     yield frame
-                jobs.record_success()
+                jobs.record_success(req_day)
                 done = True
             except (BackendError, ModelBusy) as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 kind = "overloaded_error" if isinstance(e, ModelBusy) else "api_error"
                 yield sse("error", anthropic.error_body(kind, str(e)))
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 raise
             finally:
                 if not done:
-                    jobs.record_cancelled()
+                    jobs.record_cancelled(req_day)
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
 
@@ -676,7 +676,7 @@ def create_app(cfg: Config) -> FastAPI:
 
     @app.post("/v1/responses", dependencies=[Depends(require_key)])
     async def responses_api(body: dict, request: Request):
-        jobs.record_request()
+        req_day = jobs.record_request()
         try:
             if body.get("previous_response_id"):
                 raise HTTPException(400, "previous_response_id is not supported: send the full input (store=false)")
@@ -691,24 +691,24 @@ def create_app(cfg: Config) -> FastAPI:
                      profile.id, size, len(body.get("input") or []), len(chat.get("tools", [])), bool(body.get("stream")))
             who = caller(request, default_source="codex")
         except Exception:
-            jobs.record_failed()
+            jobs.record_failed(req_day)
             raise
         if not body.get("stream"):
             try:
                 res = responses.from_chat(await run_chat(profile, chat, who), profile.id, kinds, size)
-                jobs.record_success()
+                jobs.record_success(req_day)
                 return res
             except asyncio.CancelledError:
-                jobs.record_cancelled()
+                jobs.record_cancelled(req_day)
                 raise
             except ModelBusy as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise HTTPException(409, str(e)) from e
             except BackendError as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise HTTPException(502, str(e)) from e
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 raise
 
         writer = responses.StreamWriter(profile.id, kinds, size)
@@ -721,19 +721,19 @@ def create_app(cfg: Config) -> FastAPI:
                 frames = writer.stream(stream_events(stream_chat(profile, chat, who)))
                 async for frame in with_heartbeat(frames, queue_beat(who["request_id"])):
                     yield frame
-                jobs.record_success()
+                jobs.record_success(req_day)
                 done = True
             except (BackendError, ModelBusy) as e:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 yield writer.failed(str(e), "model_busy" if isinstance(e, ModelBusy) else "server_error")
             except Exception:
-                jobs.record_failed()
+                jobs.record_failed(req_day)
                 done = True
                 raise
             finally:
                 if not done:
-                    jobs.record_cancelled()
+                    jobs.record_cancelled(req_day)
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers=sse_headers)
 

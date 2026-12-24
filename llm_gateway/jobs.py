@@ -228,21 +228,23 @@ class JobQueue:
             self._event(row, "discarded", f"was {row['status']}")   # a dropped dead letter stays counted as failed
             return self._view(self._row(job_id))
 
-    def record_request(self) -> None:
+    def record_request(self) -> str:
+        day = time.strftime("%Y-%m-%d")
         with self._lock:
-            self._bump("requests")
+            self._bump("requests", day=day)
+        return day
 
-    def record_success(self) -> None:
+    def record_success(self, day: str | None = None) -> None:
         with self._lock:
-            self._bump("success")
+            self._bump("success", day=day)
 
-    def record_failed(self) -> None:
+    def record_failed(self, day: str | None = None) -> None:
         with self._lock:
-            self._bump("failed")
+            self._bump("failed", day=day)
 
-    def record_cancelled(self) -> None:
+    def record_cancelled(self, day: str | None = None) -> None:
         with self._lock:
-            self._bump("cancelled")
+            self._bump("cancelled", day=day)
 
     def get_settings(self) -> dict[str, object]:
         with self._lock:
@@ -372,7 +374,8 @@ class JobQueue:
                     self._event(prev, "recovered", f"succeeded after {prev['dead_count']} dead letter(s); "
                                                    f"failure of {prev['dead_day']} now counted as a success")
                 else:
-                    self._bump("success")
+                    created_day = time.strftime("%Y-%m-%d", time.localtime(prev["created"]))
+                    self._bump("success", day=created_day)
         finally:
             self.current = None
 
@@ -389,14 +392,14 @@ class JobQueue:
                                  "started=NULL WHERE id=?", (attempts, message, kind, time.time() + delay, job_id))
             else:
                 status = "suspended" if retryable else "failed"
-                day = time.strftime("%Y-%m-%d")
+                day = time.strftime("%Y-%m-%d", time.localtime(row["created"]))
                 # a job that failed before and was resumed keeps the day its failure is already counted on
                 counted = row["dead_day"]
                 self._db.execute("UPDATE jobs SET status=?, attempts=?, error=?, error_kind=?, finished=?, "
                                  "dead_count=dead_count+1, dead_day=? WHERE id=?",
                                  (status, attempts, message, kind, time.time(), counted or day, job_id))
                 if not counted:
-                    self._bump("failed")
+                    self._bump("failed", day=day)
                 self._event(row, "dead_letter", f"{status} after {attempts} attempt(s): {kind}: {message[:200]}")
 
     # ── helpers ───────────────────────────────────────────────────────────

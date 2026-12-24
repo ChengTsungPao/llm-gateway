@@ -557,3 +557,31 @@ def test_omp_default_reasoning_effort_and_latency_endpoint(tmp_path, monkeypatch
     assert r_reset["default_thinking"] == "low" and r_reset["protected_sources"] == ["omp"]
     assert r_reset["omp_grace_s"] == 600 and r_reset["omp_max_defer_s"] == 1800
 
+
+async def test_cross_midnight_outcome_credited_to_arrival_day(tmp_path):
+    async def ok(job, mark_running):
+        mark_running()
+        return {"ok": True}
+
+    q = make(tmp_path, ok)
+    # 1) Direct request API: started on day1, completed after midnight
+    q._bump("requests", day="2026-12-23")
+    q.record_success(day="2026-12-23")
+    row23 = q._db.execute("SELECT requests, success FROM daily WHERE day='2026-12-23'").fetchone()
+    assert row23["requests"] == 1 and row23["success"] == 1
+    assert q.stats()["today_success"] == 0
+
+    # 2) Async job: created yesterday, finishes today -> success credited to yesterday
+    j = q.submit({}, model="m")
+    yesterday_ts = time.time() - 86400
+    yesterday = time.strftime("%Y-%m-%d", time.localtime(yesterday_ts))
+    today = time.strftime("%Y-%m-%d")
+    q._db.execute("UPDATE jobs SET created=? WHERE id=?", (yesterday_ts, j["id"]))
+    q._db.execute("UPDATE daily SET requests=MAX(0, requests-1) WHERE day=?", (today,))
+    q._bump("requests", day=yesterday)
+    q.start()
+    await finished(q, j["id"])
+    await q.close()
+    assert q.stats()["today_success"] == 0
+
+
