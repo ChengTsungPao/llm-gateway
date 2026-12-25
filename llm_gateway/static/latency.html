@@ -17,9 +17,9 @@
   .tbl-wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: .84rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
   thead th { position: sticky; top: 0; background: var(--surface-2); color: var(--muted); font-weight: 600; text-align: right; padding: 9px 10px; border-bottom: 1px solid var(--line); }
-  thead th:nth-child(-n+3) { text-align: left; }
+  thead th:nth-child(-n+4) { text-align: left; }
   tbody td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); }
-  tbody td:nth-child(-n+3) { text-align: left; }
+  tbody td:nth-child(-n+4) { text-align: left; }
   tbody tr:last-child td { border-bottom: none; }
   tbody tr:hover { background: var(--surface-2); }
   .src { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: .74rem; font-weight: 600; background: var(--surface-2); color: var(--fg); }
@@ -27,7 +27,10 @@
   .src.chat { background: var(--warn-soft); color: var(--warn); }
   .hit-good { color: var(--accent); font-weight: 600; }
   .hit-low { color: var(--warn); font-weight: 600; }
-  .model-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: .78rem; }
+  .spill-bad { color: var(--bad, #e5534b); font-weight: 600; }
+  .model-cell { max-width: 175px; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-family: var(--mono); font-size: .78rem; }
+  .think-cell { color: var(--muted); font-size: .76rem; }
+  .mem-cell { color: var(--muted); font-size: .78rem; }
   .empty-row td { text-align: center !important; color: var(--muted); padding: 28px; }
   a.btn-link { text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: 5px 11px; font-size: .84rem; color: var(--fg); }
   a.btn-link:hover { background: var(--surface-2); }
@@ -81,21 +84,20 @@
             <th>Time</th>
             <th>Model</th>
             <th>Source</th>
-            <th>Queue (s)</th>
+            <th>Think</th>
             <th>Prefill (s)</th>
-            <th>TTFT (s)</th>
             <th>Answer (s)</th>
             <th>Total (s)</th>
             <th>Decode</th>
             <th>Input</th>
-            <th>Cached</th>
             <th>Reuse</th>
             <th>Output</th>
             <th>Reason</th>
+            <th title="GPU VRAM / Engine RAM (GB)">Mem</th>
           </tr>
         </thead>
         <tbody id="rows">
-          <tr class="empty-row"><td colspan="14">Loading…</td></tr>
+          <tr class="empty-row"><td colspan="13">Loading…</td></tr>
         </tbody>
       </table>
     </div>
@@ -106,7 +108,20 @@
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sec = (ms) => ms == null ? "—" : (ms / 1000).toFixed(2);
 const num = (n) => n == null ? "—" : Number(n).toLocaleString();
-const timeStr = (ts) => ts ? new Date(ts * 1000).toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+const timeStr = (ts) => {
+  if (!ts) return "—";
+  const d = new Date(ts * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+};
+const shortModel = (id) => {
+  if (!id) return "—";
+  return String(id)
+    .replace(/-(strata|ollama|llamacpp)$/i, "")
+    .replace(/-a\d+b(?=-)/i, "")
+    .replace(/-(\d+k)$/i, " · $1");
+};
+const gb = (mb) => mb == null ? "—" : (mb / 1024).toFixed(1) + "G";
 
 function getKey() {
   try { return JSON.parse(localStorage.getItem("llmgw.key") || '""') || ""; } catch { return ""; }
@@ -150,10 +165,22 @@ async function load() {
       document.getElementById("monMeta").textContent =
         `${num(mon.raw_count)} replies · ${dev.id || "unconfigured"}` +
         (mon.raw_count ? ` · rollup in ${mon.days_until_prune}d` : "");
+      const mem = mon.memory || {};
+      const memLine = [
+        mem.vram_peak_mb != null ? `VRAM ${gb(mem.vram_peak_mb)}` : "",
+        mem.engine_ram_peak_mb != null ? `Engine ${gb(mem.engine_ram_peak_mb)}` : "",
+        mem.ram_peak_mb != null ? `Host ${gb(mem.ram_peak_mb)}` : "",
+      ].filter(Boolean).join(" · ") || "Collecting…";
+      const engLine = [
+        mem.expert_hit_p50_pct != null ? `Expert Hit ${mem.expert_hit_p50_pct}%` : "",
+        mem.pcie_share_p50_pct != null ? `PCIe ${mem.pcie_share_p50_pct}%` : "",
+        `SSD spill ${mem.ssd_spill_count ?? 0}`,
+      ].filter(Boolean).join(" · ");
       document.getElementById("monGrid").innerHTML = [
         `<div class="mon-card"><span class="mk">Device</span><span class="mv">${esc(dev.id || "unconfigured")}</span><small>${esc([dev.gpu, dev.ram_gb ? dev.ram_gb + " GB RAM" : ""].filter(Boolean).join(" · ") || "Set device in config.json")}</small></div>`,
         `<div class="mon-card"><span class="mk">7-day raw buffer</span><span class="mv">${num(mon.raw_count)} replies</span><small>${mon.raw_count ? `Next auto-rollup in ${mon.days_until_prune}d` : "Empty"} · ${num(mon.rollup_samples)} archived</small></div>`,
         `<div class="mon-card"><span class="mk">By source (7d · reuse · prefill p50)</span>${srcRows}</div>`,
+        `<div class="mon-card"><span class="mk">Memory &amp; Engine (7d peak)</span><span class="mv" style="font-size:.84rem;font-weight:600">${esc(memLine)}</span><small>${esc(engLine)}</small></div>`,
         `<div class="mon-card"><span class="mk">Benchmark export</span><span class="mv" style="font-size:.84rem;font-weight:600">${expText}</span><small>Target: local-llm-benchmarks</small></div>`,
       ].join("");
     }
@@ -169,7 +196,7 @@ async function load() {
       `Showing ${list.length} recent repl${list.length === 1 ? "y" : "ies"} (latest 300; stored locally in jobs.db for 7 days). Updated ${new Date().toLocaleTimeString([], { hour12: false })}.`;
     const tbody = document.getElementById("rows");
     if (!list.length) {
-      tbody.innerHTML = `<tr class="empty-row"><td colspan="14">No replies recorded in the last 7 days.</td></tr>`;
+      tbody.innerHTML = `<tr class="empty-row"><td colspan="13">No replies recorded in the last 7 days.</td></tr>`;
       return;
     }
     tbody.innerHTML = list.map((x) => {
@@ -178,21 +205,37 @@ async function load() {
       const hitText = pct == null ? "—" : pct.toFixed(1) + "%";
       const hitCls = pct == null ? "" : pct >= 85 ? "hit-good" : "hit-low";
       const srcCls = x.source === "omp" ? "omp" : x.source === "chat" ? "chat" : "";
+      const hasMem = x.vram_used_mb != null || x.engine_ram_mb != null;
+      const spill = (x.file_mb || 0) > 0;
+      const memText = hasMem ? `${gb(x.vram_used_mb)} / ${gb(x.engine_ram_mb)}` + (spill ? " ⚠" : "") : "—";
+      const memTip = [
+        x.vram_used_mb != null ? `VRAM: ${gb(x.vram_used_mb)}` : "",
+        x.engine_ram_mb != null ? `Engine RAM: ${gb(x.engine_ram_mb)}` : "",
+        x.ram_used_mb != null ? `Host RAM: ${gb(x.ram_used_mb)}` : "",
+        x.pagefile_used_mb != null ? `Pagefile: ${gb(x.pagefile_used_mb)}` : "",
+        x.expert_hit_rate != null ? `Expert Hit: ${(x.expert_hit_rate * 100).toFixed(1)}%` : "",
+        x.pcie_share != null ? `PCIe: ${(x.pcie_share * 100).toFixed(1)}%` : "",
+        spill ? `SSD Spill: ${x.file_mb} MB` : "",
+      ].filter(Boolean).join(" · ");
+      const preTip = [
+        x.queue_ms ? `Queue: ${sec(x.queue_ms)}s` : "",
+        x.ttft_ms != null ? `TTFT: ${sec(x.ttft_ms)}s` : "",
+      ].filter(Boolean).join(" · ");
+      const reuseTip = x.cached_tokens != null ? `Cached: ${num(x.cached_tokens)} tokens` : "";
       return `<tr>
         <td>${timeStr(x.at)}</td>
-        <td class="model-cell" title="${esc(x.model)}">${esc(x.model)}</td>
+        <td class="model-cell" title="${esc(x.model)}">${esc(shortModel(x.model))}</td>
         <td><span class="src ${srcCls}">${esc(x.source)}</span></td>
-        <td>${sec(x.queue_ms)}</td>
-        <td>${sec(x.prefill_ms)}</td>
-        <td>${sec(x.ttft_ms)}</td>
+        <td class="think-cell">${esc(x.thinking || "—")}</td>
+        <td title="${esc(preTip)}">${sec(x.prefill_ms)}</td>
         <td>${sec(x.visible_ms)}</td>
         <td>${sec(x.total_ms)}</td>
         <td>${x.decode_tps != null ? x.decode_tps.toFixed(1) + " t/s" : "—"}</td>
         <td>${num(x.input_tokens)}</td>
-        <td>${num(x.cached_tokens)}</td>
-        <td class="${hitCls}">${hitText}</td>
+        <td class="${hitCls}" title="${esc(reuseTip)}">${hitText}</td>
         <td>${num(x.output_tokens)}</td>
         <td>${num(x.reasoning_tokens)}</td>
+        <td class="${spill ? "spill-bad" : "mem-cell"}" title="${esc(memTip)}">${esc(memText)}</td>
       </tr>`;
     }).join("");
   } catch (err) {

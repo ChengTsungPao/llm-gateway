@@ -408,7 +408,7 @@ def _host_agent() -> tuple[str, dict[str, str]]:
 
 
 async def probe_strata_spill(client: httpx.AsyncClient, url: str) -> dict | None:
-    """Inspect Strata /metrics for SSD weight spilling (file_mb > 0)."""
+    """Inspect Strata /metrics for SSD weight spilling, expert cache hit rate, and engine config."""
     try:
         r = await client.get(f"{url.rstrip('/')}/metrics", timeout=1.0)
         if r.status_code != 200:
@@ -416,9 +416,15 @@ async def probe_strata_spill(client: httpx.AsyncClient, url: str) -> dict | None
         data = r.json()
         reqs = data.get("requests") or []
         latest = reqs[0] if reqs else {}
+        eng = data.get("engine") or {}
         return {
             "file_mb": float(latest.get("file_mb") or 0),
             "file_blobs": int(latest.get("file_blobs") or 0),
+            "expert_hit_rate": latest.get("hit_rate"),
+            "pcie_share": latest.get("pcie_share"),
+            "engine": {k: eng.get(k) for k in ("version", "context", "kv", "kv_resident",
+                                               "expert_cache_mib", "arena_mib", "conversation_cache_mib")
+                       if eng.get(k) is not None},
         }
     except (httpx.HTTPError, ValueError, TypeError):
         return None

@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -27,6 +28,8 @@ DEFAULT_BENCH_REPO = Path(r"D:\program\Github\local-llm-benchmarks")
 LATENCY_COLS = (
     "at", "source", "model", "queue_ms", "prefill_ms", "ttft_ms", "visible_ms", "total_ms",
     "decode_tps", "input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens",
+    "thinking", "vram_used_mb", "ram_used_mb", "pagefile_used_mb",
+    "engine_ram_mb", "expert_hit_rate", "pcie_share", "file_mb",
 )
 BUCKETS = (
     ("<32K", 0, 32768),
@@ -83,8 +86,24 @@ def resolve_model_slug(bench_repo: Path, gateway_model: str, profile: dict | Non
     return re.sub(r"[^a-z0-9-]+", "-", raw.lower().replace("_", "-")).strip("-")
 
 
+def fetch_strata_engine_snapshot() -> dict:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/metrics", timeout=2) as r:
+            eng = json.loads(r.read()).get("engine") or {}
+        keys = ("version", "context", "kv", "kv_resident", "expert_cache_mib",
+                "arena_mib", "conversation_cache_mib", "conversation_cache_slots")
+        return {k: eng[k] for k in keys if eng.get(k) is not None}
+    except Exception:
+        return {}
+
+
+def fmt_gb(mb: float | None) -> str:
+    return f"{mb / 1024:.2f} GB" if mb is not None else "—"
+
+
 def render_report(device: dict, model_id: str, gw_model: str, profile: dict | None,
-                  settings: dict, rows: list[dict], date_str: str) -> str:
+                  settings: dict, rows: list[dict], date_str: str,
+                  engine_snap: dict | None = None) -> str:
     overall = summarize(rows)
     t_min = datetime.fromtimestamp(min(r["at"] for r in rows), tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
     t_max = datetime.fromtimestamp(max(r["at"] for r in rows), tz=timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
@@ -119,6 +138,23 @@ def render_report(device: dict, model_id: str, gw_model: str, profile: dict | No
     protected = ", ".join(settings.get("protected_sources") or ["omp"]) or "off"
     grace_s = settings.get("omp_grace_s", 600)
 
+    peak = lambda k: (max(vs) if (vs := [r[k] for r in rows if r.get(k) is not None]) else None)  # noqa: E731
+    hit_p50 = percentile([r["expert_hit_rate"] * 100 for r in rows if r.get("expert_hit_rate") is not None], 0.5)
+    pcie_p50 = percentile([r["pcie_share"] * 100 for r in rows if r.get("pcie_share") is not None], 0.5)
+    spill_n = sum(1 for r in rows if (r.get("file_mb") or 0) > 0)
+    mem_rows = [
+        f"| Peak GPU VRAM | {fmt_gb(peak('vram_used_mb'))} |",
+        f"| Peak Engine RAM (`strata` / `llama-server`) | {fmt_gb(peak('engine_ram_mb'))} |",
+        f"| Peak Host RAM | {fmt_gb(peak('ram_used_mb'))} |",
+        f"| Peak Windows Pagefile | {fmt_gb(peak('pagefile_used_mb'))} |",
+        f"| Expert Cache Hit p50 / PCIe Share p50 | {fmt_num(hit_p50, '%')} / {fmt_num(pcie_p50, '%')} |",
+        f"| SSD Spill Requests (`file_mb > 0`) | {spill_n} |",
+    ]
+    snap_line = ""
+    if engine_snap:
+        parts = [f"{k}={v}" for k, v in engine_snap.items()]
+        snap_line = f"| Engine Snapshot | `{', '.join(parts)}` |"
+
     return "\n".join([
         f"# Real-Use Monitor Summary · {date_str}",
         "",
@@ -131,9 +167,16 @@ def render_report(device: dict, model_id: str, gw_model: str, profile: dict | No
         f"| Device | `{device.get('id', 'unknown')}` ({device.get('cpu', '')} · {device.get('gpu', '')} {device.get('vram_gb', '')} GB · {device.get('ram_gb', '')} GB RAM) |",
         f"| Model / Profile | `{model_id}` (`{gw_model}`) |",
         f"| Engine / Context | {engine_name} · {ctx_k}K |",
+        *([snap_line] if snap_line else []),
         f"| Gateway Thinking Default | `{thinking}` |",
         f"| Session Protection | `{protected}` (grace `{grace_s}s`) |",
         f"| Window | {t_min} ~ {t_max} ({overall['n']} replies) |",
+        "",
+        "## Memory & Engine Health",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        *mem_rows,
         "",
         "## Summary by Source",
         "",
@@ -194,9 +237,11 @@ def main() -> int:
     con = sqlite3.connect(str(args.db))
     con.row_factory = sqlite3.Row
     since = time.time() - args.days * 86400
+    have_cols = {r[1] for r in con.execute("PRAGMA table_info(request_latency)")}
+    select_cols = [c for c in LATENCY_COLS if c in have_cols]
     all_rows = [
         dict(r) for r in con.execute(
-            f"SELECT {', '.join(LATENCY_COLS)} FROM request_latency WHERE at >= ? ORDER BY at ASC", (since,)
+            f"SELECT {', '.join(select_cols)} FROM request_latency WHERE at >= ? ORDER BY at ASC", (since,)
         ).fetchall()
     ]
     settings: dict = {}
@@ -232,7 +277,8 @@ def main() -> int:
     date_str = time.strftime("%Y-%m-%d")
     exp_name = f"{date_str}-gateway-real-use"
     exp_dir = args.benchmark_repo / "devices" / device_id / model_slug / exp_name
-    report_md = render_report(device, model_slug, gw_model, profile, settings, rows, date_str)
+    engine_snap = fetch_strata_engine_snapshot() if (profile or {}).get("engine") == "strata" else {}
+    report_md = render_report(device, model_slug, gw_model, profile, settings, rows, date_str, engine_snap)
 
     if args.dry_run:
         print(f"[dry-run] Target: {exp_dir}")
@@ -263,6 +309,7 @@ def main() -> int:
         "default_thinking": settings.get("default_thinking", "low"),
         "protected_sources": settings.get("protected_sources", ["omp"]),
         "omp_grace_s": settings.get("omp_grace_s", 600),
+        **({"engine_config": engine_snap} if engine_snap else {}),
     }
     (exp_dir / "experiment.json").write_text(json.dumps(exp_meta, indent=2) + "\n", encoding="utf-8")
     (exp_dir / "README.md").write_text(report_md, encoding="utf-8")

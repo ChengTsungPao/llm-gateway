@@ -75,13 +75,18 @@ async def _host_system_info(client: httpx.AsyncClient, url: str, last: dict | No
             if r.status_code == 200:
                 data = r.json()
                 if all(k in data for k in ("cpu_percent", "memory_used_mb", "memory_total_mb")):
-                    return {
+                    out = {
                         "cpu_percent": float(data["cpu_percent"]),
                         "cpu_count": int(data.get("cpu_count") or psutil.cpu_count() or 1),
                         "memory_used_mb": int(data["memory_used_mb"]),
                         "memory_total_mb": int(data["memory_total_mb"]),
                         "source": str(data.get("source") or "host"),
                     }
+                    if data.get("pagefile_used_mb") is not None:
+                        out["pagefile_used_mb"] = int(data["pagefile_used_mb"])
+                    if data.get("engine_ram_mb") is not None:
+                        out["engine_ram_mb"] = int(data["engine_ram_mb"])
+                    return out
         except (httpx.HTTPError, ValueError, TypeError):
             pass
         if last and last.get("source") == "host":
@@ -105,6 +110,23 @@ def create_app(cfg: Config) -> FastAPI:
         "omp_max_defer_s": cfg.jobs.omp_max_defer_s,
     }
     runtime_settings = {**default_settings, "protected_sources": list(default_settings["protected_sources"])}
+
+    def _latency_snapshot() -> dict:
+        sys_i = gpu_cache.get("sys") or {}
+        gpu_i = gpu_cache.get("v") or {}
+        sp = gpu_cache.get("spill") or {}
+        return {
+            "thinking": runtime_settings.get("default_thinking"),
+            "vram_used_mb": gpu_i.get("memory_used_mb"),
+            "ram_used_mb": sys_i.get("memory_used_mb") if sys_i.get("source") == "host" else None,
+            "pagefile_used_mb": sys_i.get("pagefile_used_mb"),
+            "engine_ram_mb": sys_i.get("engine_ram_mb"),
+            "expert_hit_rate": sp.get("expert_hit_rate"),
+            "pcie_share": sp.get("pcie_share"),
+            "file_mb": sp.get("file_mb"),
+        }
+
+    speed.snapshot_fn = _latency_snapshot
     # The agent calls this same server's /v1 API, like any other client would.
     runtime = AgentRuntime(cfg.agent, f"http://127.0.0.1:{cfg.port}/v1", cfg.api_key)
     context_of = {p.id: p.context for p in cfg.profiles}

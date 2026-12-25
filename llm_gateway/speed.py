@@ -32,7 +32,9 @@ CREATE TABLE IF NOT EXISTS request_latency (
     at REAL NOT NULL, source TEXT, model TEXT NOT NULL,
     queue_ms INTEGER, prefill_ms REAL, ttft_ms INTEGER, visible_ms INTEGER, total_ms INTEGER,
     decode_tps REAL, input_tokens INTEGER, output_tokens INTEGER,
-    cached_tokens INTEGER, reasoning_tokens INTEGER
+    cached_tokens INTEGER, reasoning_tokens INTEGER,
+    thinking TEXT, vram_used_mb INTEGER, ram_used_mb INTEGER, pagefile_used_mb INTEGER,
+    engine_ram_mb INTEGER, expert_hit_rate REAL, pcie_share REAL, file_mb REAL
 );
 CREATE INDEX IF NOT EXISTS request_latency_at ON request_latency (at);
 CREATE TABLE IF NOT EXISTS latency_rollup (
@@ -41,12 +43,35 @@ CREATE TABLE IF NOT EXISTS latency_rollup (
     prefill_p50_ms REAL, ttft_p50_ms REAL, answer_p50_ms REAL, decode_p50_tps REAL,
     input_tokens_sum INTEGER NOT NULL DEFAULT 0, cached_tokens_sum INTEGER NOT NULL DEFAULT 0,
     zero_reuse_count INTEGER NOT NULL DEFAULT 0, reasoning_tokens_sum INTEGER NOT NULL DEFAULT 0,
+    vram_peak_mb INTEGER, engine_ram_peak_mb INTEGER, ram_peak_mb INTEGER,
+    expert_hit_p50 REAL, ssd_spill_count INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (day, source, model)
 );
 """
 
-LATENCY_COLS = ("at", "source", "model", "queue_ms", "prefill_ms", "ttft_ms", "visible_ms", "total_ms",
-                "decode_tps", "input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
+LATENCY_COLS = (
+    "at", "source", "model", "queue_ms", "prefill_ms", "ttft_ms", "visible_ms", "total_ms",
+    "decode_tps", "input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens",
+    "thinking", "vram_used_mb", "ram_used_mb", "pagefile_used_mb",
+    "engine_ram_mb", "expert_hit_rate", "pcie_share", "file_mb",
+)
+LATENCY_MIGRATIONS = {
+    "thinking": "TEXT",
+    "vram_used_mb": "INTEGER",
+    "ram_used_mb": "INTEGER",
+    "pagefile_used_mb": "INTEGER",
+    "engine_ram_mb": "INTEGER",
+    "expert_hit_rate": "REAL",
+    "pcie_share": "REAL",
+    "file_mb": "REAL",
+}
+ROLLUP_MIGRATIONS = {
+    "vram_peak_mb": "INTEGER",
+    "engine_ram_peak_mb": "INTEGER",
+    "ram_peak_mb": "INTEGER",
+    "expert_hit_p50": "REAL",
+    "ssd_spill_count": "INTEGER NOT NULL DEFAULT 0",
+}
 
 
 def _num(v) -> float | None:
@@ -65,10 +90,19 @@ class SpeedLog:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self.recent = deque(maxlen=LATENCY_UI_LIMIT)
+        self.snapshot_fn = None
         self._lock = threading.Lock()
         self._last_prune = time.time()
         with self._lock:
             self._db.executescript(SCHEMA)
+            have_lat = {r[1] for r in self._db.execute("PRAGMA table_info(request_latency)")}
+            for col, decl in LATENCY_MIGRATIONS.items():
+                if col not in have_lat:
+                    self._db.execute(f"ALTER TABLE request_latency ADD COLUMN {col} {decl}")
+            have_roll = {r[1] for r in self._db.execute("PRAGMA table_info(latency_rollup)")}
+            for col, decl in ROLLUP_MIGRATIONS.items():
+                if col not in have_roll:
+                    self._db.execute(f"ALTER TABLE latency_rollup ADD COLUMN {col} {decl}")
             now = time.time()
             self._db.execute("DELETE FROM request_speed WHERE at < ?", (now - KEEP_DAYS * 86400,))
             self._rollup_and_prune(now)
@@ -98,15 +132,22 @@ class SpeedLog:
             ca_sum = sum(x["cached_tokens"] or 0 for x in items)
             zero_c = sum(1 for x in items if (x.get("input_tokens") or 0) > 0 and (x.get("cached_tokens") or 0) == 0)
             rs_sum = sum(x["reasoning_tokens"] or 0 for x in items)
+            peak = lambda k: (max(vs) if (vs := [x[k] for x in items if x.get(k) is not None]) else None)  # noqa: E731
+            hit_p50 = (round(_percentile(vs, 0.5), 4) if (vs := sorted(x["expert_hit_rate"] for x in items if x.get("expert_hit_rate") is not None)) else None)
+            spill_c = sum(1 for x in items if (x.get("file_mb") or 0) > 0)
             self._db.execute(
-                "INSERT INTO latency_rollup VALUES (?,?,?,?,?,?,?,?,?,?,?,?) "
+                "INSERT INTO latency_rollup VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 "ON CONFLICT(day, source, model) DO UPDATE SET "
                 "samples=excluded.samples, prefill_p50_ms=excluded.prefill_p50_ms, ttft_p50_ms=excluded.ttft_p50_ms, "
                 "answer_p50_ms=excluded.answer_p50_ms, decode_p50_tps=excluded.decode_p50_tps, "
                 "input_tokens_sum=excluded.input_tokens_sum, cached_tokens_sum=excluded.cached_tokens_sum, "
-                "zero_reuse_count=excluded.zero_reuse_count, reasoning_tokens_sum=excluded.reasoning_tokens_sum",
+                "zero_reuse_count=excluded.zero_reuse_count, reasoning_tokens_sum=excluded.reasoning_tokens_sum, "
+                "vram_peak_mb=excluded.vram_peak_mb, engine_ram_peak_mb=excluded.engine_ram_peak_mb, "
+                "ram_peak_mb=excluded.ram_peak_mb, expert_hit_p50=excluded.expert_hit_p50, "
+                "ssd_spill_count=excluded.ssd_spill_count",
                 (day, source, model, len(items), p50("prefill_ms"), p50("ttft_ms"), p50("visible_ms"),
-                 p50("decode_tps"), in_sum, ca_sum, zero_c, rs_sum),
+                 p50("decode_tps"), in_sum, ca_sum, zero_c, rs_sum,
+                 peak("vram_used_mb"), peak("engine_ram_mb"), peak("ram_used_mb"), hit_p50, spill_c),
             )
         self._db.execute("DELETE FROM request_latency WHERE at < ?", (cutoff,))
 
@@ -148,6 +189,18 @@ class SpeedLog:
                 "decode_p50_tps": p50("decode_tps"),
                 "reuse_pct": round(100 * ca_sum / in_sum, 1) if in_sum else None,
             }
+        peak = lambda k: (max(vs) if (vs := [x[k] for x in items if x.get(k) is not None]) else None)  # noqa: E731
+        hits = sorted(x["expert_hit_rate"] for x in items if x.get("expert_hit_rate") is not None)
+        pcies = sorted(x["pcie_share"] for x in items if x.get("pcie_share") is not None)
+        memory_summary = {
+            "vram_peak_mb": peak("vram_used_mb"),
+            "engine_ram_peak_mb": peak("engine_ram_mb"),
+            "ram_peak_mb": peak("ram_used_mb"),
+            "pagefile_peak_mb": peak("pagefile_used_mb"),
+            "expert_hit_p50_pct": round(100 * _percentile(hits, 0.5), 1) if hits else None,
+            "pcie_share_p50_pct": round(100 * _percentile(pcies, 0.5), 1) if pcies else None,
+            "ssd_spill_count": sum(1 for x in items if (x.get("file_mb") or 0) > 0),
+        }
         return {
             "raw_count": len(items),
             "keep_days": LATENCY_KEEP_DAYS,
@@ -157,6 +210,7 @@ class SpeedLog:
             "rollup_buckets": rollups[0] if rollups else 0,
             "rollup_samples": rollups[1] if rollups else 0,
             "by_source": sources_summary,
+            "memory": memory_summary,
         }
 
     def record(self, model: str, source: str, reply: dict) -> None:
@@ -238,6 +292,7 @@ class Timed:
             return value if type(value) is int and value >= 0 else None
         def elapsed(at):
             return max(0, round(1000 * (at - self._arrival))) if at is not None else None
+        extra = self._log.snapshot_fn() if callable(self._log.snapshot_fn) else {}
         self._log.record_latency({
             "at": time.time(), "source": self._source, "model": self._model,
             "queue_ms": self._queue_ms, "ttft_ms": elapsed(first), "visible_ms": elapsed(visible),
@@ -247,6 +302,14 @@ class Timed:
             "output_tokens": count(usage.get("completion_tokens")),
             "cached_tokens": count((usage.get("prompt_tokens_details") or {}).get("cached_tokens")),
             "reasoning_tokens": count((usage.get("completion_tokens_details") or {}).get("reasoning_tokens")),
+            "thinking": extra.get("thinking"),
+            "vram_used_mb": extra.get("vram_used_mb"),
+            "ram_used_mb": extra.get("ram_used_mb"),
+            "pagefile_used_mb": extra.get("pagefile_used_mb"),
+            "engine_ram_mb": extra.get("engine_ram_mb"),
+            "expert_hit_rate": extra.get("expert_hit_rate"),
+            "pcie_share": extra.get("pcie_share"),
+            "file_mb": extra.get("file_mb"),
         })
         self._log.record(self._model, self._source, reply)
 
