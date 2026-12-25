@@ -66,11 +66,12 @@ def _system_info() -> dict:
             "memory_used_mb": mem.used // 2**20, "memory_total_mb": mem.total // 2**20}
 
 
-async def _host_system_info(client: httpx.AsyncClient, url: str) -> dict:
-    """Prefer real host CPU/RAM from HOST_METRICS_URL when available; fall back to local psutil."""
+async def _host_system_info(client: httpx.AsyncClient, url: str, last: dict | None = None) -> dict:
+    """Prefer real host CPU/RAM from HOST_METRICS_URL when available; keep the last host reading on
+    errors, and fall back to local psutil only if no host reading has ever succeeded."""
     if url:
         try:
-            r = await client.get(url, timeout=0.8)
+            r = await client.get(url, timeout=1.5)
             if r.status_code == 200:
                 data = r.json()
                 if all(k in data for k in ("cpu_percent", "memory_used_mb", "memory_total_mb")):
@@ -83,6 +84,8 @@ async def _host_system_info(client: httpx.AsyncClient, url: str) -> dict:
                     }
         except (httpx.HTTPError, ValueError, TypeError):
             pass
+        if last and last.get("source") == "host":
+            return last
     return _system_info()
 
 
@@ -185,9 +188,11 @@ def create_app(cfg: Config) -> FastAPI:
         if time.time() - gpu_cache["t"] > 3:
             gpu_info, sys_info = await asyncio.gather(
                 asyncio.to_thread(_gpu_info),
-                _host_system_info(client, host_metrics_url),
+                _host_system_info(client, host_metrics_url, gpu_cache["sys"]),
             )
-            gpu_cache["v"], gpu_cache["sys"], gpu_cache["t"] = gpu_info, sys_info, time.time()
+            if gpu_info is not None:
+                gpu_cache["v"] = gpu_info
+            gpu_cache["sys"], gpu_cache["t"] = sys_info, time.time()
         snap = manager.snapshot()
         # name agent tasks in the GPU queue by their title (leases are "agent-<task id>")
         titles = {f"agent-{a}": t for a, t in dispatcher.titles.items()}
