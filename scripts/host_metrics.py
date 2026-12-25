@@ -46,21 +46,85 @@ if sys.platform == "win32":
             ("dwHighDateTime", wintypes.DWORD),
         ]
 
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
     _kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    _psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
+    _kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
 
 
 def _filetime_int(ft) -> int:
     return (ft.dwHighDateTime << 32) | ft.dwLowDateTime
 
 
-def _win_memory_mb() -> tuple[int, int]:
+def _win_memory_mb() -> tuple[int, int, int]:
     st = _MEMORYSTATUSEX()
     st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
     if not _kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
         raise OSError("GlobalMemoryStatusEx failed")
     total_mb = st.ullTotalPhys // (1024 * 1024)
     used_mb = (st.ullTotalPhys - st.ullAvailPhys) // (1024 * 1024)
-    return int(used_mb), int(total_mb)
+    pagefile_used_mb = max(0, (st.ullTotalPageFile - st.ullAvailPageFile) // (1024 * 1024))
+    return int(used_mb), int(total_mb), int(pagefile_used_mb)
+
+
+def _win_engine_ram_mb(names: tuple[str, ...] = ("strata.exe", "llama-server.exe")) -> int | None:
+    """Sum physical WorkingSet (MB) of running local inference engine processes."""
+    if sys.platform != "win32":
+        return None
+    snap = _kernel32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+    if not snap or snap == wintypes.HANDLE(-1).value:
+        return None
+    total_bytes = 0
+    found = False
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = _kernel32.Process32FirstW(wintypes.HANDLE(snap), ctypes.byref(entry))
+        targets = {n.lower() for n in names}
+        while ok:
+            if entry.szExeFile.lower() in targets:
+                h = _kernel32.OpenProcess(0x0400 | 0x0010, False, entry.th32ProcessID)  # QUERY_INFO | VM_READ
+                if h:
+                    try:
+                        pmc = _PROCESS_MEMORY_COUNTERS()
+                        pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+                        if _psapi.GetProcessMemoryInfo(wintypes.HANDLE(h), ctypes.byref(pmc), pmc.cb):
+                            total_bytes += pmc.WorkingSetSize
+                            found = True
+                    finally:
+                        _kernel32.CloseHandle(wintypes.HANDLE(h))
+            ok = _kernel32.Process32NextW(wintypes.HANDLE(snap), ctypes.byref(entry))
+    finally:
+        _kernel32.CloseHandle(wintypes.HANDLE(snap))
+    return int(total_bytes // (1024 * 1024)) if found else None
 
 
 def _win_cpu_times() -> tuple[int, int]:
@@ -72,7 +136,7 @@ def _win_cpu_times() -> tuple[int, int]:
     return idle_t, total_t
 
 
-def _linux_memory_mb() -> tuple[int, int]:
+def _linux_memory_mb() -> tuple[int, int, int]:
     info: dict[str, int] = {}
     with open("/proc/meminfo", encoding="utf-8") as f:
         for line in f:
@@ -82,7 +146,8 @@ def _linux_memory_mb() -> tuple[int, int]:
                 info[key] = int(parts[0])
     total_kb = info.get("MemTotal", 0)
     avail_kb = info.get("MemAvailable", info.get("MemFree", 0))
-    return (total_kb - avail_kb) // 1024, total_kb // 1024
+    swap_used_kb = max(0, info.get("SwapTotal", 0) - info.get("SwapFree", 0))
+    return (total_kb - avail_kb) // 1024, total_kb // 1024, swap_used_kb // 1024
 
 
 def _linux_cpu_times() -> tuple[int, int]:
@@ -101,7 +166,7 @@ class HostMetricsSampler:
     def _read_cpu_times(self) -> tuple[int, int]:
         return _win_cpu_times() if sys.platform == "win32" else _linux_cpu_times()
 
-    def _read_memory_mb(self) -> tuple[int, int]:
+    def _read_memory_mb(self) -> tuple[int, int, int]:
         return _win_memory_mb() if sys.platform == "win32" else _linux_memory_mb()
 
     def sample(self) -> dict:
@@ -117,14 +182,19 @@ class HostMetricsSampler:
             if d_total > 0:
                 busy = max(0.0, min(100.0, 100.0 * (1.0 - d_idle / d_total)))
                 self._last_pct = round(busy, 1)
-            used_mb, total_mb = self._read_memory_mb()
-            return {
+            used_mb, total_mb, pagefile_mb = self._read_memory_mb()
+            eng_ram_mb = _win_engine_ram_mb()
+            out = {
                 "cpu_percent": self._last_pct,
                 "cpu_count": os.cpu_count() or 1,
                 "memory_used_mb": used_mb,
                 "memory_total_mb": total_mb,
+                "pagefile_used_mb": pagefile_mb,
                 "source": "host",
             }
+            if eng_ram_mb is not None:
+                out["engine_ram_mb"] = eng_ram_mb
+            return out
 
 
 def _read_env_token(repo_root: Path) -> str:
