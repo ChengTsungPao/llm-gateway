@@ -50,6 +50,9 @@ async def test_host_system_info_uses_remote_and_falls_back():
         assert ok["cpu_percent"] == 12.5
         assert ok["source"] == "host"
 
+        kept = await _host_system_info(client, "http://host.local/broken", last=ok)
+        assert kept == ok
+
         fb = await _host_system_info(client, "http://host.local/broken")
         assert fb["memory_total_mb"] > 0
         assert "source" not in fb
