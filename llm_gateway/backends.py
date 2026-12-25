@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import subprocess
 import sys
 import time
@@ -398,14 +399,35 @@ class LlamaCppBackend(Backend):
 # ── external engines ──────────────────────────────────────────────────────
 
 
-class ExternalBackend(LlamaCppBackend):
-    """An engine the gateway does not start or stop: Strata, or a llama-server started on the host
-    while the gateway runs in Docker (a Linux container cannot start Windows programs). It must
-    already be serving an OpenAI-compatible API at profile.url; requests pass straight through.
+def _host_agent() -> tuple[str, dict[str, str]]:
+    url = os.environ.get("HOST_AGENT_URL", "").strip().rstrip("/")
+    tok = os.environ.get("HOST_AGENT_TOKEN", "").strip()
+    if not url or not tok:
+        return "", {}
+    return url, {"Authorization": f"Bearer {tok}"}
 
-    load() checks that it answers and clears Ollama's models off the GPU. unload() leaves it
-    running: stop it on the host (scripts/engines.ps1 stop) before loading an Ollama model, or
-    the two share the GPU and the second one spills into shared memory."""
+
+async def probe_strata_spill(client: httpx.AsyncClient, url: str) -> dict | None:
+    """Inspect Strata /metrics for SSD weight spilling (file_mb > 0)."""
+    try:
+        r = await client.get(f"{url.rstrip('/')}/metrics", timeout=1.0)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        reqs = data.get("requests") or []
+        latest = reqs[0] if reqs else {}
+        return {
+            "file_mb": float(latest.get("file_mb") or 0),
+            "file_blobs": int(latest.get("file_blobs") or 0),
+        }
+    except (httpx.HTTPError, ValueError, TypeError):
+        return None
+
+
+class ExternalBackend(LlamaCppBackend):
+    """An engine hosted outside the gateway (Strata, or a host llama-server when the gateway runs
+    in Docker). Supports native HTTP unload/load (Strata POST /v1/unload & /v1/load) and optional
+    host-agent auto-start/stop for non-native external engines."""
 
     def __init__(self, profile: Profile, cfg: Config, client: httpx.AsyncClient):
         Backend.__init__(self, profile, cfg, client)
@@ -415,28 +437,83 @@ class ExternalBackend(LlamaCppBackend):
     def url(self) -> str:
         return self.profile.url.rstrip("/")
 
-    async def load(self) -> None:
-        try:
-            r = await self.client.get(f"{self.url}/v1/models", timeout=10)
-        except httpx.HTTPError as e:
-            raise BackendError(f"{self.label} is not running at {self.url} ({type(e).__name__}); "
-                               f"start it on the host first: scripts/engines.ps1 start {self.profile.id}") from e
-        if r.status_code != 200:
-            raise BackendError(f"{self.label} at {self.url} answered {r.status_code}: {r.text[:300]}")
-        # Several profiles share one engine port; make sure it serves this profile's model, not another quant
-        data = r.json().get("data") or []
+    def _matches_models(self, data: list[dict]) -> tuple[bool, str]:
         served = [m.get("id") for m in data]
         if self.profile.model and served and self.profile.model not in served:
-            raise BackendError(f"{self.label} at {self.url} is serving {', '.join(map(str, served))}, not {self.profile.model}; "
-                               f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
-        # Profiles that differ only in context share the model id; the engine reports the context it was started with
+            return False, (f"{self.label} at {self.url} is serving {', '.join(map(str, served))}, "
+                           f"not {self.profile.model}; start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
         ctx = next((m.get("context_length") for m in data if m.get("id") == self.profile.model), None)
         if isinstance(ctx, int) and ctx < self.profile.context:
-            raise BackendError(f"{self.label} at {self.url} was started with a {ctx}-token context, not {self.profile.context}; "
-                               f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
+            return False, (f"{self.label} at {self.url} was started with a {ctx}-token context, not {self.profile.context}; "
+                           f"start the right one on the host: scripts/engines.ps1 start {self.profile.id}")
+        return True, ""
+
+    async def _wake_strata_if_sleeping(self) -> None:
+        if self.profile.engine != "strata":
+            return
+        try:
+            pr = await self.client.get(f"{self.url}/props", timeout=5)
+            if pr.status_code == 200 and pr.json().get("is_sleeping"):
+                lr = await self.client.post(f"{self.url}/v1/load", json={}, timeout=600)
+                if lr.status_code != 200:
+                    raise BackendError(f"strata /v1/load failed ({lr.status_code}): {lr.text[:300]}")
+        except httpx.HTTPError as e:
+            raise BackendError(f"strata wake/load failed at {self.url}: {e}") from e
+
+    async def _start_via_host_agent(self, reason: str) -> None:
+        agent_url, headers = _host_agent()
+        if not agent_url:
+            raise BackendError(reason)
+        try:
+            r = await self.client.post(f"{agent_url}/engines/start", json={"profile": self.profile.id},
+                                       headers=headers, timeout=10)
+        except httpx.HTTPError as e:
+            raise BackendError(f"{reason} (host agent unreachable: {e})") from e
+        if r.status_code not in (200, 202):
+            raise BackendError(f"host agent refused to start {self.profile.id} ({r.status_code}): {r.text[:300]}")
+        deadline = time.monotonic() + 1200
+        while time.monotonic() < deadline:
+            await asyncio.sleep(3)
+            try:
+                sr = await self.client.get(f"{agent_url}/engines/status", headers=headers, timeout=5)
+                if sr.status_code == 200:
+                    st = sr.json()
+                    if st.get("profile") == self.profile.id and st.get("state") == "failed":
+                        tail = " | ".join((st.get("tail") or [])[-3:])
+                        raise BackendError(f"failed to start {self.profile.id}: {st.get('error') or tail}")
+            except httpx.HTTPError:
+                pass
+            try:
+                mr = await self.client.get(f"{self.url}/v1/models", timeout=5)
+                if mr.status_code == 200:
+                    ok, _ = self._matches_models(mr.json().get("data") or [])
+                    if ok:
+                        return
+            except (httpx.HTTPError, ValueError):
+                pass
+        raise BackendError(f"timed out waiting for {self.profile.id} to start at {self.url}")
+
+    async def load(self) -> None:
+        need_start_reason = ""
+        try:
+            r = await self.client.get(f"{self.url}/v1/models", timeout=10)
+            if r.status_code != 200:
+                need_start_reason = f"{self.label} at {self.url} answered {r.status_code}: {r.text[:300]}"
+            else:
+                ok, err = self._matches_models(r.json().get("data") or [])
+                if not ok:
+                    need_start_reason = err
+        except httpx.HTTPError as e:
+            need_start_reason = (f"{self.label} is not running at {self.url} ({type(e).__name__}); "
+                                 f"start it on the host first: scripts/engines.ps1 start {self.profile.id}")
+        if need_start_reason:
+            await self._start_via_host_agent(need_start_reason)
         await evict_ollama(self.client, self.cfg, keep=None, required=False)
+        await self._wake_strata_if_sleeping()
 
     async def unload(self) -> None:
+        # Left as a no-op so gateway restarts/rebuilds never kill host engines.
+        # Explicit Release calls free_gpu() instead.
         pass
 
     def _body(self, body: dict, stream: bool) -> dict:
@@ -455,8 +532,9 @@ class ExternalBackend(LlamaCppBackend):
 
 
 async def free_gpu(client: httpx.AsyncClient, cfg: Config) -> None:
-    """Clear what the gateway may have lost track of: non-pinned Ollama models and a llama-server
-    still listening on the gateway's port."""
+    """Release all GPU/RAM engines on explicit Release: non-pinned Ollama models, local llama-server,
+    native-unload external engines (e.g. Strata POST /v1/unload), and registered non-native external
+    engines via the host agent."""
     await evict_ollama(client, cfg, keep=None, required=False)
     for c in psutil.net_connections("tcp"):
         if c.laddr and c.laddr.port == cfg.llamacpp_port and c.status == psutil.CONN_LISTEN and c.pid:
@@ -464,6 +542,24 @@ async def free_gpu(client: httpx.AsyncClient, cfg: Config) -> None:
                 proc = psutil.Process(c.pid)
                 proc.kill()
                 await asyncio.to_thread(proc.wait, 10)
+    # 1) Native HTTP unload for external engines that support it (keeps HTTP port alive for auto-reload)
+    seen_urls: set[str] = set()
+    for p in cfg.profiles:
+        if p.backend != "external" or not p.url:
+            continue
+        eng_cfg = cfg.engines.get(p.engine)
+        is_native = (eng_cfg.native_unload if eng_cfg is not None else (p.engine == "strata"))
+        base = p.url.rstrip("/")
+        if is_native and base not in seen_urls:
+            seen_urls.add(base)
+            with contextlib.suppress(httpx.HTTPError):
+                await client.post(f"{base}/v1/unload?wait=30", json={}, timeout=40)
+    # 2) Stop all registered non-native external engines (e.g. llama-server) via host agent
+    agent_url, headers = _host_agent()
+    if agent_url:
+        with contextlib.suppress(httpx.HTTPError):
+            await client.post(f"{agent_url}/engines/stop?non_native_only=1", json={"non_native_only": True},
+                              headers=headers, timeout=60)
 
 
 def make_backend(profile: Profile, cfg: Config, client: httpx.AsyncClient) -> Backend:

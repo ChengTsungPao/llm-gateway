@@ -28,7 +28,7 @@ from .agent.k8s import PodHost
 from .agent.permissions import MODES, Answer
 from .agent.runtime import AgentRuntime
 from .agent.service import AgentService
-from .backends import BackendError, evict_ollama, free_gpu, make_backend
+from .backends import BackendError, evict_ollama, free_gpu, make_backend, probe_strata_spill
 from .compaction import Compactor
 from .config import Config
 from .jobs import PRIORITIES, JobConflict, JobNotFound, JobQueue
@@ -91,10 +91,10 @@ async def _host_system_info(client: httpx.AsyncClient, url: str, last: dict | No
 
 def create_app(cfg: Config) -> FastAPI:
     client = httpx.AsyncClient()
-    manager = ModelManager(cfg, lambda profile: make_backend(profile, cfg, client))
+    manager = ModelManager(cfg, lambda profile: make_backend(profile, cfg, client), max_wait_s=2400)
     speed = manager.speed = SpeedLog(cfg.jobs.db)   # generation speed of every reply, for the Models page
     compactor = Compactor()
-    gpu_cache: dict = {"t": 0.0, "v": None, "sys": None}
+    gpu_cache: dict = {"t": 0.0, "v": None, "sys": None, "spill": None}
     host_metrics_url = os.environ.get("HOST_METRICS_URL", "").strip()
     thinking_levels = ("off", "low", "medium", "high", "default")
     source_re = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -183,16 +183,50 @@ def create_app(cfg: Config) -> FastAPI:
     async def health():
         return {"ok": True}
 
+    def memory_guard_for(profile_id: str | None) -> dict:
+        if not profile_id:
+            return {"blocked": False}
+        p = cfg.profile(profile_id)
+        if p is None or (p.min_ram_gb <= 0 and p.min_vram_gb <= 0):
+            return {"blocked": False, "profile": profile_id}
+        if manager._compatible(p):
+            return {"blocked": False, "profile": profile_id}
+        sys_info = gpu_cache.get("sys")
+        gpu_info = gpu_cache.get("v")
+        avail_ram_gb = round((sys_info["memory_total_mb"] - sys_info["memory_used_mb"]) / 1024, 2) if (
+            sys_info and sys_info.get("source") == "host" and sys_info.get("memory_total_mb")
+        ) else None
+        avail_vram_gb = round((gpu_info["memory_total_mb"] - gpu_info["memory_used_mb"]) / 1024, 2) if (
+            gpu_info and gpu_info.get("memory_total_mb")
+        ) else None
+        ram_low = p.min_ram_gb > 0 and avail_ram_gb is not None and avail_ram_gb < p.min_ram_gb
+        vram_low = p.min_vram_gb > 0 and avail_vram_gb is not None and avail_vram_gb < p.min_vram_gb
+        return {
+            "blocked": bool(ram_low or vram_low),
+            "profile": p.id,
+            "avail_ram_gb": avail_ram_gb,
+            "need_ram_gb": p.min_ram_gb or None,
+            "avail_vram_gb": avail_vram_gb,
+            "need_vram_gb": p.min_vram_gb or None,
+        }
+
     @app.get("/api/status", dependencies=[Depends(require_key)])
     async def status():
         if time.time() - gpu_cache["t"] > 3:
-            gpu_info, sys_info = await asyncio.gather(
+            active_p = cfg.profile(manager.active_id) if manager.active_id else None
+            spill_coro = (
+                probe_strata_spill(client, active_p.url)
+                if active_p and active_p.backend == "external" and active_p.engine == "strata" and active_p.url
+                else asyncio.sleep(0, result=None)
+            )
+            gpu_info, sys_info, spill_info = await asyncio.gather(
                 asyncio.to_thread(_gpu_info),
                 _host_system_info(client, host_metrics_url, gpu_cache["sys"]),
+                spill_coro,
             )
             if gpu_info is not None:
                 gpu_cache["v"] = gpu_info
-            gpu_cache["sys"], gpu_cache["t"] = sys_info, time.time()
+            gpu_cache["sys"], gpu_cache["spill"], gpu_cache["t"] = sys_info, spill_info, time.time()
         snap = manager.snapshot()
         # name agent tasks in the GPU queue by their title (leases are "agent-<task id>")
         titles = {f"agent-{a}": t for a, t in dispatcher.titles.items()}
@@ -204,7 +238,12 @@ def create_app(cfg: Config) -> FastAPI:
         prot = {**manager.session_protection(), "grace_s": runtime_settings["omp_grace_s"],
                 "max_defer_s": runtime_settings["omp_max_defer_s"],
                 "thinking": runtime_settings["default_thinking"]}
-        return {**snap, "protection": prot, "omp": prot,
+        mg = memory_guard_for(jobs.deferred_memory_model)
+        mg["waiting_jobs"] = jobs.deferred_memory
+        spill = gpu_cache.get("spill") or {}
+        mg["ssd_spill"] = bool((spill.get("file_mb") or 0) > 0)
+        mg["ssd_spill_mb"] = spill.get("file_mb") or 0
+        return {**snap, "protection": prot, "omp": prot, "memory_guard": mg,
                 "recent_latency": list(speed.recent)[:5], "tasks": dispatcher.snapshot(), "jobs": jobs.stats(), "gpu": gpu_cache["v"],
                 "system": gpu_cache["sys"], "auth_required": bool(cfg.api_key)}
 
@@ -392,6 +431,7 @@ def create_app(cfg: Config) -> FastAPI:
             await manager.unload()        # waits for running requests and agent tasks
         except ModelBusy as e:
             raise HTTPException(409, str(e)) from e
+        await free_gpu(client, cfg)
         return manager.snapshot()
 
     @app.delete("/v1/leases/{lease_id}", dependencies=[Depends(require_key)])
@@ -444,7 +484,8 @@ def create_app(cfg: Config) -> FastAPI:
     jobs = JobQueue(cfg.jobs.db, run_job, gpu_idle, max_attempts=cfg.jobs.max_attempts,
                     backoff_base_s=cfg.jobs.backoff_base_s, backoff_cap_s=cfg.jobs.backoff_cap_s,
                     timeout_s=cfg.jobs.timeout_s, protect_omp=manager.protect_session,
-                    max_defer_s=cfg.jobs.omp_max_defer_s)
+                    max_defer_s=cfg.jobs.omp_max_defer_s,
+                    can_auto_load=lambda model_id: not memory_guard_for(model_id)["blocked"])
     # Load persisted UI settings overrides from jobs.db (survives container rebuilds)
     saved = jobs.get_settings()
     if saved:

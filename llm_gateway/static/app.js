@@ -134,9 +134,45 @@ function renderStatus() {
   if (status.status === "error" && status.error) banner("Model failed to load: " + status.error);
   else if ($("#banner").textContent.startsWith("Model failed to load")) banner("");
   renderResources();
+  renderMemoryGuard();
   renderModels();
   renderJobs();
   renderChatHead();
+}
+
+function renderMemoryGuard() {
+  const b = $("#memBanner");
+  if (!b) return;
+  const mg = status.memory_guard || {};
+  if (mg.blocked && mg.profile) {
+    const parts = [];
+    if (mg.need_ram_gb && mg.avail_ram_gb != null) parts.push(`RAM ${mg.avail_ram_gb} / ${mg.need_ram_gb} GB`);
+    if (mg.need_vram_gb && mg.avail_vram_gb != null) parts.push(`VRAM ${mg.avail_vram_gb} / ${mg.need_vram_gb} GB`);
+    const n = mg.waiting_jobs || 0;
+    b.className = "banner";
+    b.innerHTML = `<span>⚠ Low memory (${esc(parts.join(" · "))}): paused ${n} background job${n === 1 ? "" : "s"} to avoid SSD swap.</span> `
+      + `<button type="button" class="ghost" id="forceLoadBtn" style="margin-left:10px;padding:2px 10px;font-size:.8rem">Force Load</button>`;
+    b.hidden = false;
+    const btn = $("#forceLoadBtn");
+    if (btn) btn.onclick = async () => {
+      btn.disabled = true;
+      btn.textContent = "Loading…";
+      try {
+        await api("/api/activate", { method: "POST", body: JSON.stringify({ id: mg.profile }) });
+        pollStatus();
+      } catch (err) {
+        banner(err.message);
+        btn.disabled = false;
+        btn.textContent = "Force Load";
+      }
+    };
+  } else if (mg.ssd_spill) {
+    b.className = "banner";
+    b.textContent = `⚠ SSD Spill detected (${Math.round(mg.ssd_spill_mb)} MB read from disk): host RAM is too low for all model experts.`;
+    b.hidden = false;
+  } else {
+    b.hidden = true;
+  }
 }
 
 // ── async jobs: today's numbers, the queue and the dead letters (jobs.py) ─────────────────────

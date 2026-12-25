@@ -585,3 +585,30 @@ async def test_cross_midnight_outcome_credited_to_arrival_day(tmp_path):
     await q.close()
 
 
+async def test_memory_guard_defers_without_burning_attempts(tmp_path):
+    ran: list[str] = []
+    allow = [False]
+
+    async def ok(job, mark_running):
+        mark_running()
+        ran.append(job["id"])
+        return {"ok": True}
+
+    q = JobQueue(tmp_path / "jobs.db", ok, lambda: True, poll_s=0.02,
+                 can_auto_load=lambda _m: allow[0])
+    j = q.submit({}, model="big-model")
+    q.start()
+    await until(lambda: q.deferred_memory == 1)
+    assert q.get(j["id"])["status"] == "queued"
+    assert q.get(j["id"])["attempts"] == 0
+    assert ran == []
+
+    # Once RAM recovers, the queued job runs automatically
+    allow[0] = True
+    q._wake.set()
+    done = await finished(q, j["id"])
+    assert done["status"] == "succeeded"
+    assert q.deferred_memory == 0
+    await q.close()
+
+

@@ -40,6 +40,8 @@ class Profile:
     params_b: float | None = None
     tools: bool = False      # tool calling works well enough for the agent
     placement: str = ""     # "gpu" or "gpu+cpu" (part of the model offloaded to system RAM)
+    min_ram_gb: float = 0.0   # minimum available host RAM required to auto-reload (0 = no guard)
+    min_vram_gb: float = 0.0  # minimum available VRAM required to auto-reload (0 = no guard)
     notes: str = ""
 
     def public(self) -> dict:
@@ -60,6 +62,8 @@ class Profile:
             "bits": self.bits,
             "params_b": self.params_b,
             "placement": self.placement,
+            "min_ram_gb": self.min_ram_gb,
+            "min_vram_gb": self.min_vram_gb,
             "tools": self.tools,
             "args": list(self.args),
             "notes": self.notes,
@@ -130,6 +134,15 @@ class DeviceConfig:
 
 
 @dataclass(frozen=True)
+class EngineConfig:
+    """An external engine entry in config.json `engines` for unified stop/release."""
+    port: int = 0
+    native_unload: bool = False   # supports POST /v1/unload + auto-reload without killing the server
+    stop: str = ""                # optional host CLI command to stop the engine
+    process: str = ""             # fallback process name listening on `port` to terminate
+
+
+@dataclass(frozen=True)
 class Config:
     host: str
     port: int
@@ -145,6 +158,7 @@ class Config:
     agent: AgentConfig = field(default_factory=AgentConfig)
     jobs: JobsConfig = field(default_factory=JobsConfig)
     device: DeviceConfig = field(default_factory=DeviceConfig)
+    engines: dict[str, EngineConfig] = field(default_factory=dict)
 
     def profile(self, profile_id: str) -> Profile | None:
         return next((p for p in self.profiles if p.id == profile_id), None)
@@ -188,6 +202,8 @@ def _profile(raw: dict, index: int) -> Profile:
         bits=raw.get("bits"),
         params_b=raw.get("params_b"),
         placement=raw.get("placement", ""),
+        min_ram_gb=float(raw.get("min_ram_gb", 0) or 0),
+        min_vram_gb=float(raw.get("min_vram_gb", 0) or 0),
         tools=bool(raw.get("tools", False)),
         notes=raw.get("notes", ""),
     )
@@ -272,6 +288,17 @@ def load_config(path: Path) -> Config:
         ram_type=str(dev_raw.get("ram_type", "")),
         os=str(dev_raw.get("os", "")),
     )
+    engines_raw = raw.get("engines") or {}
+    engines = {
+        str(name): EngineConfig(
+            port=int(spec.get("port", 0) or 0),
+            native_unload=bool(spec.get("native_unload", False)),
+            stop=str(spec.get("stop", "") or ""),
+            process=str(spec.get("process", "") or ""),
+        )
+        for name, spec in engines_raw.items()
+        if isinstance(spec, dict)
+    }
     return Config(
         host=server.get("host", "127.0.0.1"),
         port=int(server.get("port", 8790)),
@@ -287,6 +314,7 @@ def load_config(path: Path) -> Config:
         agent=agent,
         jobs=jobs,
         device=device,
+        engines=engines,
     )
 
 

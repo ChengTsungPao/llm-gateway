@@ -239,5 +239,16 @@
       "placement": "gpu+cpu",
       "notes": "The same GGUF and settings as the Strata profile, on a llama-server new enough for Qwen4 (Ollama's bundled one works). Start it on the host first: scripts/engines.ps1 start qwen4-35b-a3b-iq4xs-32k-llamacpp."
     }
-  ]
+  ],
+  "engines": {
+    "strata": {
+      "port": 8080,
+      "native_unload": true,
+      "stop": "${STRATA_CMD:-} launch --stop"
+    },
+    "llamacpp": {
+      "port": 8793,
+      "process": "llama-server"
+    }
+  }
 }

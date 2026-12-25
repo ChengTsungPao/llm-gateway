@@ -56,3 +56,55 @@ async def test_host_system_info_uses_remote_and_falls_back():
         fb = await _host_system_info(client, "http://host.local/broken")
         assert fb["memory_total_mb"] > 0
         assert "source" not in fb
+
+
+def test_engine_controller_rejects_unknown_profile(tmp_path):
+    (tmp_path / "config.json").write_text(
+        '{"profiles":[{"id":"ext-1","name":"E","backend":"external","engine":"strata","url":"http://127.0.0.1:8080","context":4096}]}',
+        encoding="utf-8",
+    )
+    ctl = _MOD.EngineController(tmp_path)
+    code, res = ctl.start("not-a-profile; rm -rf /")
+    assert code == 400
+    assert "unknown" in res["error"]
+
+
+@pytest.mark.anyio
+async def test_strata_wake_and_release_free_gpu(monkeypatch, tmp_path):
+    from llm_gateway.backends import ExternalBackend, free_gpu
+    from llm_gateway.config import Config, EngineConfig, Profile
+
+    calls: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url)))
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": "qwen4", "context_length": 262144}]})
+        if request.url.path == "/props":
+            return httpx.Response(200, json={"is_sleeping": True})
+        if request.url.path in ("/v1/load", "/v1/unload", "/engines/stop"):
+            return httpx.Response(200, json={"status": "ok"})
+        if request.url.path == "/api/ps":
+            return httpx.Response(200, json={"models": []})
+        return httpx.Response(404)
+
+    monkeypatch.setenv("HOST_AGENT_URL", "http://agent.local:8791")
+    monkeypatch.setenv("HOST_AGENT_TOKEN", "secret-tok")
+
+    prof = Profile(id="qwen4-strata", name="Q", backend="external", engine="strata",
+                   model="qwen4", url="http://strata.local:8080", context=262144)
+    cfg = Config(host="127.0.0.1", port=8790, api_key="", ollama_url="http://ollama.local:11434",
+                 ollama_pinned=(), llamacpp_binary="", llamacpp_port=8799, llamacpp_startup_timeout_s=10,
+                 log_dir=tmp_path, profiles=(prof,),
+                 engines={"strata": EngineConfig(port=8080, native_unload=True),
+                          "llamacpp": EngineConfig(port=8793, process="llama-server")})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        backend = ExternalBackend(prof, cfg, client)
+        await backend.load()
+        assert ("POST", "http://strata.local:8080/v1/load") in calls
+
+        calls.clear()
+        await free_gpu(client, cfg)
+        assert ("POST", "http://strata.local:8080/v1/unload?wait=30") in calls
+        assert ("POST", "http://agent.local:8791/engines/stop?non_native_only=1") in calls

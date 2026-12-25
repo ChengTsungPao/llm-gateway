@@ -19,7 +19,8 @@ Paths come from .env (STRATA_CMD, STRATA_DATA_DIR, LLAMA_SERVER_QWEN4, QWEN4_GGU
 #>
 param(
     [Parameter(Mandatory = $true, Position = 0)][ValidateSet('start', 'stop', 'status')][string]$Action,
-    [Parameter(Position = 1)][string]$Name
+    [Parameter(Position = 1)][string]$Name,
+    [switch]$NonNativeOnly
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -53,11 +54,48 @@ function Stop-Strata {
     $strata = Setting 'STRATA_CMD'
     if (Test-Path $strata) { & cmd /c "`"$strata`" launch --stop" | Out-Null }
 }
+function Stop-PortProcess([int]$Port, [string]$ProcName) {
+    if ($Port -le 0) { return }
+    Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+        $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
+        if ($p -and (-not $ProcName -or $p.ProcessName -eq $ProcName)) {
+            Stop-Process -Id $p.Id -Force
+            $p.WaitForExit(15000) | Out-Null
+        }
+    }
+}
 function Stop-Llama {
     # only a llama-server listening on our port, never Ollama's own runners
-    Get-NetTCPConnection -LocalPort $LlamaPort -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
-        $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue
-        if ($p -and $p.ProcessName -eq 'llama-server') { Stop-Process -Id $p.Id -Force; $p.WaitForExit(15000) | Out-Null }
+    Stop-PortProcess $LlamaPort 'llama-server'
+}
+function Stop-RegisteredEngines([switch]$SkipNative) {
+    $cfgPath = "$root\config.json"
+    if (-not (Test-Path $cfgPath)) {
+        if (-not $SkipNative) { Stop-Strata }
+        Stop-Llama
+        return
+    }
+    $cfg = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    if (-not $cfg.engines) {
+        if (-not $SkipNative) { Stop-Strata }
+        Stop-Llama
+        return
+    }
+    foreach ($prop in $cfg.engines.PSObject.Properties) {
+        $eng = $prop.Value
+        if ($SkipNative -and $eng.native_unload) { continue }
+        if ($eng.stop) {
+            $cmdLine = [regex]::Replace([string]$eng.stop, '\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}', {
+                param($m)
+                try { Setting $m.Groups[1].Value $m.Groups[2].Value } catch { '' }
+            }).Trim()
+            if ($cmdLine -and -not $cmdLine.StartsWith('launch ')) {
+                & cmd /c $cmdLine | Out-Null
+            }
+        }
+        if ($eng.port -and $eng.process) {
+            Stop-PortProcess ([int]$eng.port) ([string]$eng.process)
+        }
     }
 }
 function Wait-Ready([string]$url, [int]$seconds, [System.Diagnostics.Process]$proc = $null) {
@@ -71,7 +109,7 @@ function Wait-Ready([string]$url, [int]$seconds, [System.Diagnostics.Process]$pr
 }
 
 switch ($Action) {
-    'stop' { Stop-Strata; Stop-Llama; 'stopped'; break }
+    'stop' { Stop-RegisteredEngines -SkipNative:$NonNativeOnly; 'stopped'; break }
     'status' {
         foreach ($u in "http://127.0.0.1:$StrataPort", "http://127.0.0.1:$LlamaPort") {
             try { $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 "$u/v1/models"; "$u : serving" } catch { "$u : not running" }
