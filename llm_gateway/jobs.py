@@ -102,7 +102,8 @@ class JobQueue:
     def __init__(self, path: Path, runner: Runner, is_idle: Callable[[], bool], *, max_attempts: int = 5,
                  backoff_base_s: float = 30.0, backoff_cap_s: float = 900.0, timeout_s: float = 900.0,
                  poll_s: float = 2.0, keep_days: float = 7.0,
-                 protect_omp: Callable[[], bool] | None = None, max_defer_s: float = 1800):
+                 protect_omp: Callable[[], bool] | None = None, max_defer_s: float = 1800,
+                 can_auto_load: Callable[[str], bool] | None = None):
         path.parent.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(str(path), check_same_thread=False, isolation_level=None)
         self._db.row_factory = sqlite3.Row
@@ -118,6 +119,9 @@ class JobQueue:
         if "cancelled" not in have_daily:
             self._db.execute("ALTER TABLE daily ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0")
         self.protect_omp, self.max_defer_s = protect_omp, max_defer_s
+        self.can_auto_load = can_auto_load
+        self.deferred_memory = 0
+        self.deferred_memory_model: str | None = None
         self.runner, self.is_idle = runner, is_idle
         self.max_attempts, self.backoff_base_s, self.backoff_cap_s = max_attempts, backoff_base_s, backoff_cap_s
         self.timeout_s, self.poll_s, self.keep_days = timeout_s, poll_s, keep_days
@@ -333,16 +337,27 @@ class JobQueue:
                 "SELECT COUNT(*) FROM jobs WHERE status='queued' AND priority IN ('high','normal')").fetchone()[0]
         rows.sort(key=lambda r: (RANK[r["priority"]], r["created"]))
         protected = self.protect_omp and self.protect_omp()
+        mem_blocked = 0
+        mem_model: str | None = None
+        picked = None
         for row in rows:
+            if self.can_auto_load and not self.can_auto_load(row["model"]):
+                mem_blocked += 1
+                mem_model = mem_model or row["model"]
+                continue
             if protected and row["priority"] != "high" and now - row["created"] < self.max_defer_s:
                 continue
             if row["priority"] != "idle_only":
-                return row
+                picked = row
+                break
             # background scavenging gives way to everything: no high/normal job anywhere (even one that is
             # only waiting out a backoff), and the GPU is idle
             if foreground_waiting == 0 and self.is_idle():
-                return row
-        return None
+                picked = row
+                break
+        self.deferred_memory = mem_blocked
+        self.deferred_memory_model = mem_model
+        return picked
 
     async def _run(self, row: sqlite3.Row) -> None:
         job_id = row["id"]

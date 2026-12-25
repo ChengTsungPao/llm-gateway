@@ -16,6 +16,8 @@ services:
       - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
       - HOST_DATA_DIR=${HOST_DATA_DIR:-}
       - HOST_METRICS_URL=${HOST_METRICS_URL:-http://host.docker.internal:8791/metrics}
+      - HOST_AGENT_URL=${HOST_AGENT_URL:-http://host.docker.internal:8791}
+      - HOST_AGENT_TOKEN=${HOST_AGENT_TOKEN:-}
     volumes:
       - ./config.json:/app/config.json:ro
       - ./.env:/app/.env:ro
