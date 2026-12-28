@@ -173,7 +173,11 @@ providers:
 - **Strata's RAM headroom.** Strata keeps 8 GiB of RAM free by default and reads the experts that do not fit
   from the SSD: on a 32 GB PC the 32K IQ4_XS profile then ran at 26.6 tok/s. `engines.ps1` sets
   `STRATA_RESIDENT_HEADROOM_GIB=1`, so every expert that is not on the GPU stays in RAM (about 67 tok/s).
-  A longer context needs more RAM for the KV cache, and at 256K some experts go back to the SSD.
+  A longer context needs more RAM for the KV cache. At 256K the automatic expert cache then left some experts on
+  the SSD, so `engines.ps1` sets `expert-cache=4200`, `prefill=2048` and `vram-reserve-mib=128` for the IQ4_XS 256K
+  profile: 0 SSD reads and 67.5 tok/s on an RTX 3060 with bge-m3 loaded (2026-12-28). It needs the display on the
+  integrated GPU and about 17 GB of free RAM before the start. If the display uses the same card, set
+  `QWEN4_EXPERT_CACHE_256K=auto` in `.env`. Check `blob reads` in Strata's engine log: it should stay at 0.
 - **Context size.** More context needs more GPU memory: MoE profiles need more expert layers on the CPU (`-ncmoe`), dense models may spill.
 - **Language.** A draft model speeds up English code but can slow Chinese down.
 - **Thinking.** Reasoning tokens come before the answer; with a low `max_tokens` a thinking model can return nothing.

@@ -142,7 +142,16 @@ switch ($Action) {
                     $strata = Setting 'STRATA_CMD'
                     $env:STRATA_DATA_DIR = Setting 'STRATA_DATA_DIR'
                     $env:STRATA_ALLOWED_HOSTS = 'host.docker.internal'
-                    & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model $($q.Strata) --model-path `"$(Split-Path $gguf)`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context $($ctx / 1024)k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --set STRATA_RESIDENT_HEADROOM_GIB=1 --restart --no-tui --yes"
+                    # 256K keeps 2.6 GiB of its KV cache in RAM, so the automatic expert cache no longer leaves room for every other
+                    # expert there. With the display on the integrated GPU, 4200 experts fit in 12 GB of VRAM beside bge-m3, and the
+                    # smaller prompt chunks keep the borrowed slots in RAM too: 0 SSD reads (2026-12-28). Set QWEN4_EXPERT_CACHE_256K=auto
+                    # when the display uses the same card.
+                    $fit = ''
+                    if ($Name -eq 'qwen4-35b-a3b-iq4xs-256k-strata') {
+                        $cache = Setting 'QWEN4_EXPERT_CACHE_256K' '4200'
+                        if ($cache -ne 'auto') { $fit = "--set expert-cache=$cache --set prefill=2048 --set vram-reserve-mib=128 " }
+                    }
+                    & cmd /c "`"$strata`" launch --family qwen4-35b-a3b --model $($q.Strata) --model-path `"$(Split-Path $gguf)`" --data-dir `"$env:STRATA_DATA_DIR`" --access local --port $StrataPort --context $($ctx / 1024)k --vision off --parallel 1 --mtp off --ram-budget-gib 8 --vram-budget-gib 10 --set STRATA_RESIDENT_HEADROOM_GIB=1 $fit--restart --no-tui --yes"
                     if ($LASTEXITCODE -ne 0) { throw "strata launch failed ($LASTEXITCODE)" }
                     Wait-Ready "http://127.0.0.1:$StrataPort" 1200
                     "ready: http://127.0.0.1:$StrataPort (gateway: http://host.docker.internal:$StrataPort)"
